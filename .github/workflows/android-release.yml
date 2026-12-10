@@ -30,10 +30,12 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
-
+      # The runner image already ships the Android SDK; setup-android@v3 tries
+      # to install the removed "tools" package and fails, so use sdkmanager
+      # directly for the packages this project needs.
       - name: Install Android SDK packages
-        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
 
       - name: Resolve version
         id: version
