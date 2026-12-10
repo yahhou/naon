@@ -1,0 +1,27 @@
+node_modules/
+build/
+dist/
+release/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Capacitor / Android build outputs
+android/app/build/
+android/.gradle/
+android/build/
+android/local.properties
+android/capacitor-cordova-android-plugins/
+
+# Release signing material — never commit these
+android/keystore.properties
+android/keystore/
+*.jks
+*.keystore
+
+# Local device-data backups
+.tmp-*
+naon-backup-*.json
+naon-raw-backup-*.tar

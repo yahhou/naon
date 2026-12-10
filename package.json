@@ -1,0 +1,49 @@
+{
+  "name": "react-example",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port=3000 --host=0.0.0.0",
+    "build": "vite build && node scripts/version-sw.mjs",
+    "preview": "vite preview",
+    "start": "vite build && node scripts/version-sw.mjs && vite preview --port=4173 --host=127.0.0.1",
+    "build:macos": "node scripts/build-macos-app.mjs",
+    "open:macos": "open release/Naon.app",
+    "android:init": "cap add android || cap sync android",
+    "android:sync": "cap sync android",
+    "build:android": "npm run build && cap sync android && (cd android && ./gradlew assembleDebug)",
+    "open:android": "cap open android",
+    "smoke:macos": "node scripts/smoke-test-macos-app.mjs",
+    "clean": "rm -rf dist",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/cli": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/filesystem": "^7.1.9",
+    "@capacitor/local-notifications": "^7.0.7",
+    "@capacitor/share": "^7.0.4",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "firebase": "^13.4.0",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "vite": "^8.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "fake-indexeddb": "^6.2.5",
+    "puppeteer-core": "^25.14.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2"
+  }
+}

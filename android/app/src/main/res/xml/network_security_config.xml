@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Data exchange uses system share targets (email / files), not custom
+     plain-HTTP endpoints. Cleartext is only kept permissive for local
+     WebView debugging; normal traffic (e.g. first Whisper model download)
+     is HTTPS. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

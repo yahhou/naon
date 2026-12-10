@@ -1,0 +1,6 @@
+{
+  "name": "Naon - Offline English Reader",
+  "description": "A completely offline, distraction-free English reading assistant. Read sentence by sentence, click any word for instant definitions, and sync your vocabulary database across all your books.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

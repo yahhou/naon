@@ -1,0 +1,113 @@
+import java.util.Properties
+
+apply plugin: 'com.android.application'
+
+// ---------------------------------------------------------------------------
+// Version: a release is identified by its Git tag (v1.2.3). The same numbers
+// also produce versionCode = major*10000 + minor*100 + patch, so 1.2.3 becomes
+// 10203 and every release is installable over the previous one without a
+// manual edit. Override with -PversionName / -PversionCode or the matching
+// VERSION_NAME / VERSION_CODE environment variables when needed.
+// ---------------------------------------------------------------------------
+def rawVersionName = (System.getenv("VERSION_NAME")
+    ?: project.findProperty("versionName")
+    ?: "1.0.0").toString()
+def appVersionName = rawVersionName.replaceFirst(/^v/, "")
+def versionParts = appVersionName.tokenize(".")
+def computedVersionCode = 0
+for (int i = 0; i < 3; i++) {
+    def digits = i < versionParts.size()
+        ? versionParts[i].replaceAll(/[^0-9].*$/, "")
+        : ""
+    computedVersionCode = computedVersionCode * 100 + (digits ? digits.toInteger() : 0)
+}
+def appVersionCode = (System.getenv("VERSION_CODE")
+    ?: project.findProperty("versionCode")
+    ?: computedVersionCode).toString().toInteger()
+
+// ---------------------------------------------------------------------------
+// Release signing: android/keystore.properties locally, environment variables
+// in CI (GitHub Actions). Without either, assembleRelease produces an unsigned
+// APK instead of failing, so development builds keep working.
+// ---------------------------------------------------------------------------
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+def releaseStoreFile = System.getenv("ANDROID_KEYSTORE_PATH")
+    ?: keystoreProperties.getProperty("storeFile")
+def releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+    ?: keystoreProperties.getProperty("storePassword")
+def releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+    ?: keystoreProperties.getProperty("keyAlias")
+def releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+    ?: keystoreProperties.getProperty("keyPassword")
+def hasReleaseSigning = releaseStoreFile && releaseStorePassword
+    && releaseKeyAlias && releaseKeyPassword
+
+android {
+    namespace "com.lumina.reader"
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.lumina.reader"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode appVersionCode
+        versionName appVersionName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile rootProject.file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

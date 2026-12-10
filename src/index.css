@@ -1,0 +1,162 @@
+@import "tailwindcss";
+
+/* Dark mode is driven by the app's own theme setting (.dark class on <html>),
+   not by the OS preference. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --bg-main: #fbf9f5;
+    --bg-card: #f5f0e6;
+    --text-main: #292524;
+    --text-muted: #78716c;
+    --border-main: #e7e0d3;
+    --accent-highlight: #fef08a;
+  }
+
+  /* Theme vars are keyed on :root (html) — not just body — so the very
+     outermost canvas (html/body) can pick up the themed background. The
+     attribute is set on BOTH html and body by App.tsx. */
+  :root[data-theme="light"] {
+    --bg-main: #ffffff;
+    --bg-card: #f8fafc;
+    --text-main: #0f172a;
+    --text-muted: #64748b;
+    --border-main: #e2e8f0;
+    --accent-highlight: #fef08a;
+  }
+
+  :root[data-theme="sepia"] {
+    --bg-main: #f7f3e8;
+    --bg-card: #efe9d7;
+    --text-main: #2d261e;
+    --text-muted: #7d705c;
+    --border-main: #ded5bf;
+    --accent-highlight: #fde047;
+  }
+
+  :root[data-theme="dark"] {
+    --bg-main: #121417;
+    --bg-card: #1c1f24;
+    --text-main: #e2e8f0;
+    --text-muted: #94a3b8;
+    --border-main: #2d333b;
+    --accent-highlight: #854d0e;
+  }
+
+  /* Paint the themed background on the DOCUMENT itself (html + body), not
+     only the app root. During a tab swipe the content layer slides sideways
+     and an overscroll rubber-band can expose whatever sits behind it — with
+     no background here that was the browser's default white canvas. */
+  html,
+  body {
+    background-color: var(--bg-main);
+    /* Clip the sideways swipe translate so it can't make the page scroll
+       horizontally. `clip` (not `hidden`) so the sticky navbar keeps working. */
+    overflow-x: clip;
+    /* No pull-to-refresh / rubber-band bounce that would flash the edge. */
+    overscroll-behavior: none;
+  }
+}
+
+.font-serif-reading {
+  font-family: 'Source Serif 4', Georgia, Cambria, 'Times New Roman', Times, serif;
+}
+
+.font-merriweather-reading {
+  font-family: 'Merriweather', Georgia, serif;
+}
+
+.font-sans-reading {
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+/* Custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(150, 150, 150, 0.3);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(150, 150, 150, 0.5);
+}
+
+/* ------------------------------------------------------------------ */
+/* Tab glide (swipe / navbar tab switching)                            */
+/* ------------------------------------------------------------------ */
+/* Outer layer: carries the live drag offset while a swipe is in progress
+   and springs back to rest when the gesture ends. */
+.tab-drag-layer {
+  will-change: transform;
+  transition: transform 240ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+/* Inner layer: on every tab switch it remounts and plays a short
+   slide-in + fade from the direction the tab was switched to. */
+.tab-drag-layer > .tab-slide-in {
+  will-change: transform, opacity;
+}
+.tab-slide-in.tab-slide-from-right {
+  animation: tab-slide-from-right 240ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+.tab-slide-in.tab-slide-from-left {
+  animation: tab-slide-from-left 240ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+@keyframes tab-slide-from-right {
+  from {
+    opacity: 0;
+    transform: translate3d(56px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes tab-slide-from-left {
+  from {
+    opacity: 0;
+    transform: translate3d(-56px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab-drag-layer > .tab-slide-in,
+  .tab-drag-layer > .tab-slide-in.tab-slide-from-right,
+  .tab-drag-layer > .tab-slide-in.tab-slide-from-left {
+    animation: none;
+  }
+}
+
+/* Training / Status animations (subtle by design). Both toasts are
+   horizontally centered via the transform here — no Tailwind translate
+   utility, so the animation never double-shifts. fill-mode keeps the final
+   frame after the animation so nothing jumps back. */
+@keyframes training-feedback-in {
+  from { opacity: 0; transform: translate(-50%, 10px); }
+  to   { opacity: 1; transform: translate(-50%, 0); }
+}
+.training-feedback {
+  animation: training-feedback-in 0.2s ease-out both;
+}
+
+/* Status tab growth bars */
+@keyframes bar-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+.chart-bar { animation: bar-grow 0.35s ease-out both; transform-origin: bottom; }
+/* Navbar icon row: keep every tab reachable on narrow phones. */
+.tab-nav-scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.tab-nav-scroll::-webkit-scrollbar {
+  display: none;
+}
+
