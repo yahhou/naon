@@ -70,6 +70,10 @@ function migrateVocabularySenses(list: Vocabulary[]): Vocabulary[] {
 
 /** How many pre-import backups to keep in the `backups` store. */
 const MAX_IMPORT_BACKUPS = 5;
+
+/** `mediaFiles` key of a book's listening track. Kept apart from the
+ *  media-learning file (`book.id`) so attach audio never overwrites it. */
+const bookAudioKey = (bookId: string): string => `audio_${bookId}`;
 const LEGACY_SAMPLE_BOOK_IDS = [
   'book_shining_sample',
   'book_hobbit_sample',
@@ -96,6 +100,7 @@ export const DEFAULT_SETTINGS: ReadingSettings = {
   ttsSpeed: 1.0,
   keyboardShortcutsEnabled: true,
   autoSaveProgress: true,
+  audioSeekStep: 1,
 };
 
 interface ImportBackupRecord {
@@ -375,6 +380,82 @@ class DatabaseService {
     });
   }
 
+  // ===================== BOOK AUDIO (listening track) =====================
+
+  /** Attaches (or replaces) the audio file a book plays in the Reader. The
+   *  Blob is stored locally; only the file name travels on the Book. */
+  async saveBookAudio(
+    bookId: string,
+    file: Blob,
+    name: string,
+    mimeType: string,
+  ): Promise<void> {
+    await this.saveMediaFile(bookAudioKey(bookId), file, name, mimeType);
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('books', 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      const store = tx.objectStore('books');
+      const req = store.get(bookId);
+      req.onsuccess = () => {
+        const book = req.result as Book | undefined;
+        if (!book) return;
+        // A new file means the old marks no longer fit it.
+        store.put({ ...book, audioFileName: name, audioMimeType: mimeType, audioMarks: [] });
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  /** The stored audio file of a book (null when the book has none). */
+  async getBookAudio(
+    bookId: string,
+  ): Promise<{ blob: Blob; name: string; mimeType: string } | null> {
+    return this.getMediaFile(bookAudioKey(bookId));
+  }
+
+  /** Stores the "did not catch" marks of a book's audio file. */
+  async saveBookAudioMarks(bookId: string, marks: number[]): Promise<void> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('books', 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      const store = tx.objectStore('books');
+      const req = store.get(bookId);
+      req.onsuccess = () => {
+        const book = req.result as Book | undefined;
+        if (!book) return;
+        store.put({ ...book, audioMarks: marks });
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  /** Removes the book's audio file and clears its metadata. */
+  async removeBookAudio(bookId: string): Promise<void> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(['books', 'mediaFiles'], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      const store = tx.objectStore('books');
+      const req = store.get(bookId);
+      req.onsuccess = () => {
+        const book = req.result as Book | undefined;
+        if (!book) return;
+        const next = { ...book };
+        delete next.audioFileName;
+        delete next.audioMimeType;
+        delete next.audioMarks;
+        store.put(next);
+      };
+      req.onerror = () => reject(req.error);
+      tx.objectStore('mediaFiles').delete(bookAudioKey(bookId));
+    });
+  }
+
   async updateBookProgress(bookId: string, currentSentenceIndex: number): Promise<void> {
     const db = await this.getDB();
     return new Promise((resolve, reject) => {
@@ -407,8 +488,10 @@ class DatabaseService {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
 
-      // Delete the stored media file Blob (if any) for this media item.
+      // Delete the stored media file Blob (if any) for this media item,
+      // and the book's listening track.
       tx.objectStore('mediaFiles').delete(bookId);
+      tx.objectStore('mediaFiles').delete(bookAudioKey(bookId));
       // Delete the revealed-word list for this media item.
       tx.objectStore('revealedTokens').delete(bookId);
       tx.objectStore('books').delete(bookId);

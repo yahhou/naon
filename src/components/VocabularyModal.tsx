@@ -51,7 +51,9 @@ export const VocabularyModal: React.FC<VocabularyModalProps> = ({
   // Already-registered card found for this spelling (add-sense mode target).
   const [existingVocab, setExistingVocab] = useState<Vocabulary | null>(null);
   // Editable meanings in the edit mode (s[0] is the primary meaning).
-  const [sensesDraft, setSensesDraft] = useState<Array<{ id: string; meaning: string; source?: VocabularySense }>>([]);
+  const [sensesDraft, setSensesDraft] = useState<
+    Array<{ id: string; meaning: string; sourceSentence: string; source?: VocabularySense }>
+  >([]);
 
   const meaningInputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -98,6 +100,7 @@ export const VocabularyModal: React.FC<VocabularyModalProps> = ({
         senses.map((s) => ({
           id: s.id,
           meaning: s.meaning,
+          sourceSentence: s.sourceSentence || '',
           source: s,
         }))
       );
@@ -246,17 +249,20 @@ export const VocabularyModal: React.FC<VocabularyModalProps> = ({
       for (const row of sensesDraft) {
         const m = row.meaning.trim();
         if (!m) continue;
-        // The example sentence is not editable here: an existing sense keeps
-        // its stored sentence/position unchanged.
+        // The example sentence is editable: an existing sense keeps its
+        // position/book, but the stored sentence follows the edit.
+        const sourceSentence = row.sourceSentence.trim() || undefined;
         keptSenses.push(
           row.source
             ? {
                 ...row.source,
                 meaning: m,
+                sourceSentence,
               }
             : {
                 id: row.id || `s_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
                 meaning: m,
+                sourceSentence,
                 createdAt: now,
               }
         );
@@ -444,7 +450,11 @@ export const VocabularyModal: React.FC<VocabularyModalProps> = ({
                   onClick={() =>
                     setSensesDraft((prev) => [
                       ...prev,
-          { id: `s_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`, meaning: '' },
+          {
+            id: `s_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+            meaning: '',
+            sourceSentence: '',
+          },
                     ])
                   }
                   className="flex items-center gap-1 text-[11px] text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"
@@ -480,6 +490,21 @@ export const VocabularyModal: React.FC<VocabularyModalProps> = ({
                         <X className="w-3 h-3" />
                       </button>
                     </div>
+                    {/* Example sentence: editable here so the context shown in
+                        My Vocabulary & Expressions can be corrected. */}
+                    <textarea
+                      rows={1}
+                      value={row.sourceSentence}
+                      onChange={(value) => {
+                        const text = value.target.value;
+                        setSensesDraft((prev) =>
+                          prev.map((r) => (r.id === row.id ? { ...r, sourceSentence: text } : r))
+                        );
+                      }}
+                      className="w-full resize-y pl-6 pr-2 py-1 rounded-lg bg-white/70 dark:bg-stone-900/60 text-stone-500 dark:text-stone-400 text-[11px] font-serif italic leading-relaxed border-none outline-none focus:outline-none focus:ring-0"
+                      placeholder="Example sentence (optional)"
+                      aria-label={`Example sentence ${i + 1}`}
+                    />
                   </div>
                 ))}
               </div>

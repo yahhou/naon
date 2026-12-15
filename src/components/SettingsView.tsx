@@ -595,6 +595,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="w-full accent-stone-700"
               />
             </div>
+
+            {/* Audio seek step: how far Z / X jump in the Reader's audio bar */}
+            <div>
+              <div className="flex justify-between items-center text-xs font-semibold text-stone-500 mb-2">
+                <span>Audio Seek Step (Z / X)</span>
+                <span className="font-mono">{settings.audioSeekStep || 1}s</span>
+              </div>
+              <input
+                type="range"
+                min={0.5}
+                max={10}
+                step={0.5}
+                value={settings.audioSeekStep || 1}
+                onChange={(e) =>
+                  onUpdateSettings({ ...settings, audioSeekStep: Number(e.target.value) })
+                }
+                className="w-full accent-stone-700"
+              />
+              <p className="mt-1 text-[11px] text-stone-400">
+                Z moves back this many seconds. X moves forward the same amount. Applies while
+                a book has an audio file attached.
+              </p>
+            </div>
           </div>
         </div>
 

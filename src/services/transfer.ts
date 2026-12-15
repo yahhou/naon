@@ -552,6 +552,7 @@ export function sanitizeReadingSettings(raw: unknown): ReadingSettings | null {
     keyboardShortcutsEnabled:
       typeof r.keyboardShortcutsEnabled === 'boolean' ? r.keyboardShortcutsEnabled : true,
     autoSaveProgress: typeof r.autoSaveProgress === 'boolean' ? r.autoSaveProgress : true,
+    audioSeekStep: clamp(r.audioSeekStep, 0.5, 10, 1),
   };
 }
 

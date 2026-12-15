@@ -112,6 +112,13 @@ export interface Book {
   /** Notes only: ordered attachments (images / audio / video) shown at the
    *  top of the note in the Reader. Blobs live in the `attachments` store. */
   noteAttachments?: NoteAttachment[];
+  /** Any book: an audio file for listening while reading. The Blob lives in
+   *  the `mediaFiles` store under `audio_<bookId>`. */
+  audioFileName?: string;
+  audioMimeType?: string;
+  /** Playback seconds (seconds, sorted) marked with Shift as "did not catch".
+   *  Z jumps back to the last one. */
+  audioMarks?: number[];
 }
 
 export interface Sentence {
@@ -143,6 +150,8 @@ export interface ReadingSettings {
   ttsSpeed: number; // 0.8 - 1.2
   keyboardShortcutsEnabled: boolean;
   autoSaveProgress: boolean;
+  /** Seconds moved by Z (back) and X (forward) in the Reader's audio bar. */
+  audioSeekStep: number; // 0.5 - 10
 }
 
 // ===================== Training (review scheduling & history) =====================

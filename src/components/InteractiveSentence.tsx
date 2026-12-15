@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { Sentence, Vocabulary, ReadingSettings } from '../types';
 import { matchSentenceTokens, TokenSpan } from '../services/textMatcher';
 import { legibleTextColor, SELECTION_BG_COLOR } from '../utils/color';
@@ -217,6 +218,33 @@ export const InteractiveSentence: React.FC<InteractiveSentenceProps> = ({
     }
   };
 
+  // Anchor point for the popup: the horizontal center of the token's text and
+  // the text baseline. Box and range rects both include space below the glyphs
+  // (line-height half-leading, or the font's descender), which looked like a
+  // gap. A zero-size inline-block probe sits exactly on the baseline, and that
+  // measurement is the same in Chrome, Safari and Android WebView.
+  const getTokenAnchor = (el: HTMLElement): { x: number; y: number } => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    let rect = range.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) rect = el.getBoundingClientRect();
+
+    const probe = document.createElement('span');
+    probe.style.cssText =
+      'display:inline-block;width:0;height:0;vertical-align:baseline;pointer-events:none;';
+    el.appendChild(probe);
+    const probeRect = probe.getBoundingClientRect();
+    probe.remove();
+
+    const baseline = probeRect.height === 0 && probeRect.top > 0
+      ? probeRect.bottom
+      : rect.bottom;
+    return {
+      x: rect.left + rect.width / 2,
+      y: baseline,
+    };
+  };
+
   const handleTokenHover = (token: TokenSpan, e: React.MouseEvent) => {
     if (popupCloseTimeoutRef.current) {
       window.clearTimeout(popupCloseTimeoutRef.current);
@@ -231,11 +259,7 @@ export const InteractiveSentence: React.FC<InteractiveSentenceProps> = ({
 
     if (!token.isRegistered || !token.vocabulary) return;
 
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    setPopupPos({
-      x: rect.left + rect.width / 2,
-      y: rect.bottom + 8,
-    });
+    setPopupPos(getTokenAnchor(e.currentTarget as HTMLElement));
     setActivePopupVocab(token.vocabulary);
     setActivePopupMatchedForm(token.matchedForm);
     setActivePopupIsInflected(Boolean(token.isInflectedMatch));
@@ -298,11 +322,7 @@ export const InteractiveSentence: React.FC<InteractiveSentenceProps> = ({
       if (activePopupVocab?.id === token.vocabulary.id) {
         setActivePopupVocab(null);
       } else {
-        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        setPopupPos({
-          x: rect.left + rect.width / 2,
-          y: rect.bottom + 8,
-        });
+        setPopupPos(getTokenAnchor(e.currentTarget as HTMLElement));
         setActivePopupVocab(token.vocabulary);
         setActivePopupMatchedForm(token.matchedForm);
         setActivePopupIsInflected(Boolean(token.isInflectedMatch));
@@ -483,8 +503,12 @@ export const InteractiveSentence: React.FC<InteractiveSentenceProps> = ({
         return <span key={token.id}>{token.text}</span>;
       })}
 
-      {/* Vocabulary Popup on hover or click */}
-      {activePopupVocab && popupPos && (
+      {/* Vocabulary Popup on hover or click.
+          Rendered in a portal on document.body: the reader sits inside
+          .tab-drag-layer (will-change: transform), which would otherwise make
+          this fixed element position itself against that layer and drop a
+          whole line below the word. */}
+      {activePopupVocab && popupPos && createPortal(
         <div
           data-popup="true"
           style={{
@@ -505,7 +529,8 @@ export const InteractiveSentence: React.FC<InteractiveSentenceProps> = ({
             onEdit={onEditVocab}
             onDelete={onDeleteVocab}
           />
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

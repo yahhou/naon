@@ -299,6 +299,7 @@ test('a full backup restores revealed keys and the settings snapshot', async () 
     ttsSpeed: 1.1,
     keyboardShortcutsEnabled: false,
     autoSaveProgress: true,
+    audioSeekStep: 2.5,
   };
   await dbService.saveSettings(distinctive);
 

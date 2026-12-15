@@ -15,6 +15,7 @@ import {
   ChevronDown,
   ListFilter,
   Zap,
+  Music,
 } from 'lucide-react';
 import { Book, BookCategory, NoteAttachment, Sentence, ReadingSettings } from '../types';
 import {
@@ -271,6 +272,59 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
      *  there — user just keeps writing. */
     appendMode: boolean;
   } | null>(null);
+
+  // Book audio: the file input is shared, `audioTargetId` remembers which
+  // card the user pressed the music button on.
+  const [audioTargetId, setAudioTargetId] = useState<string | null>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
+
+  /** Mime type of a picked listening file. MP4 / MOV files hold the sound in
+   *  a video container, so they must keep their video type. */
+  function audioMimeFor(file: File): string {
+    if (file.type) return file.type;
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    const byExt: Record<string, string> = {
+      mp3: 'audio/mpeg',
+      m4a: 'audio/mp4',
+      m4b: 'audio/mp4',
+      aac: 'audio/aac',
+      wav: 'audio/wav',
+      ogg: 'audio/ogg',
+      oga: 'audio/ogg',
+      opus: 'audio/ogg',
+      flac: 'audio/flac',
+      webm: 'audio/webm',
+      mp4: 'video/mp4',
+      m4v: 'video/mp4',
+      mov: 'video/quicktime',
+    };
+    return byExt[ext] || 'audio/mpeg';
+  }
+
+  /** Stores the picked audio file on the card's book. The Reader then shows
+   *  a play bar for it. A replace keeps the metadata in sync. */
+  const handleAudioSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const bookId = audioTargetId;
+    e.target.value = '';
+    setAudioTargetId(null);
+    if (!file || !bookId) return;
+    const looksAudio =
+      (file.type || '').startsWith('audio/') ||
+      (file.type || '').startsWith('video/') ||
+      /\.(mp3|m4a|m4b|aac|wav|ogg|oga|opus|flac|webm|mp4|m4v|mov)$/i.test(file.name);
+    if (!looksAudio) {
+      window.alert(`"${file.name}" is not an audio or video file.`);
+      return;
+    }
+    try {
+      await dbService.saveBookAudio(bookId, file, file.name, audioMimeFor(file));
+      await onBookUpdated?.(bookId);
+    } catch (err) {
+      console.error('Failed to attach audio:', err);
+      window.alert('The audio file could not be saved.');
+    }
+  };
 
   /** Rebuilds the note's pages from its sentence rows so the editor can
    *  prefill them. `append` leaves a fresh blank line at the end of the
@@ -539,6 +593,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       category: editingBook?.category ?? 'note',
       coverAccent: editingBook?.coverAccent ?? 'from-emerald-800 to-stone-900',
       noteAttachments,
+      // Keep the listening track attached across text edits.
+      audioFileName: editingBook?.audioFileName,
+      audioMimeType: editingBook?.audioMimeType,
     };
 
     if (isEdit) {
@@ -591,7 +648,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   // Media items from older versions are no longer part of the app.
-  const libraryBooks = books.filter((book) => !isMediaBook(book));
+  // The shared Quick book keeps its sentences (words are saved from the
+  // reader right after registration) but never shows a Library card.
+  const libraryBooks = books.filter(
+    (book) => !isMediaBook(book) && book.id !== QUICK_BOOK_ID,
+  );
 
   // Category counts across the text / note library.
   const allCategoryCounts = BOOK_CATEGORIES.reduce(
@@ -728,10 +789,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       >
                         {book.title}
                       </h3>
-                      <div className="text-[10px] text-stone-500 truncate mt-0.5">
-                        {isNote
-                          ? `${book.totalSentences} lines · ${attachCount} attachment${attachCount === 1 ? '' : 's'}`
-                          : book.author || 'Author Unknown'}
+                      <div className="text-[10px] text-stone-500 truncate mt-0.5 flex items-center gap-1">
+                        <span className="truncate">
+                          {isNote
+                            ? `${book.totalSentences} lines · ${attachCount} attachment${attachCount === 1 ? '' : 's'}`
+                            : book.author || 'Author Unknown'}
+                        </span>
+                        {book.audioFileName && (
+                          <span title={`Audio: ${book.audioFileName}`} className="shrink-0">
+                            <Music className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -795,6 +863,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
+                          setAudioTargetId(book.id);
+                          audioInputRef.current?.click();
+                        }}
+                        className={`p-1 transition-opacity ${
+                          book.audioFileName
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-stone-400 dark:text-stone-500 hover:text-stone-700 dark:hover:text-stone-200'
+                        }`}
+                        title={
+                          book.audioFileName
+                            ? `Audio: ${book.audioFileName} (click to replace)`
+                            : 'Attach an audio or video file (plays in the Reader)'
+                        }
+                      >
+                        <Music className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
                           const next = window.prompt(
                             `Rename "${book.title}":`,
                             book.title
@@ -831,6 +918,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           })}
         </div>
       )}
+
+      {/* Shared audio picker: the music button on a card opens this file
+          dialog, then the picked file is stored on that card's book. */}
+      <input
+        ref={audioInputRef}
+        type="file"
+        accept="audio/*,video/mp4,video/quicktime,.mp3,.m4a,.m4b,.aac,.wav,.ogg,.oga,.opus,.flac,.mp4,.m4v,.mov"
+        onChange={handleAudioSelected}
+        className="hidden"
+      />
 
       {/* Import File Modal */}
       {isImportModalOpen && (

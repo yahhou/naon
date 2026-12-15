@@ -7,6 +7,12 @@ import {
   X,
   FilePen,
   FilePlus,
+  Play,
+  Pause,
+  RotateCcw,
+  RotateCw,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { Book, NoteAttachment, Sentence, Vocabulary, ReadingSettings } from '../types';
 import { InteractiveSentence, SelectedTokenRef } from './InteractiveSentence';
@@ -21,6 +27,13 @@ import {
 import { dbService } from '../services/db';
 import { TokenSpan } from '../services/textMatcher';
 import { bookCategory } from '../utils/bookCategory';
+
+/** mm:ss label for the audio bar. */
+function formatAudioTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
 
 interface ReaderViewProps {
   book: Book;
@@ -83,6 +96,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
    *  at the end, caret parked there). */
   const [noteEditorMode, setNoteEditorMode] = useState<null | 'edit' | 'append'>(null);
 
+  // ---------------- Book audio (listen while reading) ----------------
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioPlaying, setAudioPlaying] = useState(false);
+  const [audioTime, setAudioTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
+  /** Seconds marked with Shift as "I did not catch this". */
+  const [audioMarks, setAudioMarks] = useState<number[]>(book.audioMarks || []);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  /** Mime type of the loaded file: MP4 / MOV files need a video element. */
+  const [audioMimeType, setAudioMimeType] = useState('');
+  /** MP4 / MOV files carry a picture: show it above the audio bar. */
+  const [videoVisible, setVideoVisible] = useState(true);
+  const audioRef = useRef<HTMLMediaElement | null>(null);
+  /** Playback position to restore once the file's metadata is loaded. */
+  const resumeAudioAtRef = useRef(book.mediaPosition || 0);
+  /** Throttle for position saves while the audio plays. */
+  const audioSavedAtRef = useRef(0);
+
   useEffect(() => {
     let cancelled = false;
     const attachments = book.noteAttachments || [];
@@ -108,6 +139,198 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       });
     };
   }, [isNote, book.id, book.noteAttachments]);
+
+  // Load the book's listening track from the local DB as an object URL.
+  useEffect(() => {
+    let cancelled = false;
+    setAudioError(null);
+    setAudioPlaying(false);
+    setAudioDuration(0);
+    setAudioTime(0);
+    resumeAudioAtRef.current = book.mediaPosition || 0;
+    setAudioMimeType(book.audioMimeType || '');
+    if (!book.audioFileName) {
+      setAudioUrl(null);
+      return;
+    }
+    void (async () => {
+      const stored = await dbService.getBookAudio(book.id);
+      if (cancelled) return;
+      if (!stored) {
+        setAudioUrl(null);
+        setAudioError('The audio file could not be found.');
+        return;
+      }
+      setAudioMimeType(stored.mimeType || stored.blob.type || book.audioMimeType || '');
+      setAudioUrl(URL.createObjectURL(stored.blob));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [book.id, book.audioFileName]);
+
+  // Free the object URL when it is replaced or the reader closes.
+  useEffect(() => {
+    const url = audioUrl;
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [audioUrl]);
+
+  /** Saves the current playback second so the next open resumes there. */
+  const saveAudioPosition = useCallback(() => {
+    const el = audioRef.current;
+    if (!el || !book.audioFileName) return;
+    if (!Number.isFinite(el.currentTime)) return;
+    void dbService.updateMediaPosition(book.id, el.currentTime);
+  }, [book.id, book.audioFileName]);
+
+  useEffect(() => saveAudioPosition, [saveAudioPosition]);
+
+  const toggleAudio = useCallback(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      void el.play().catch(() => {
+        setAudioError('This audio file cannot play on this device.');
+      });
+    } else {
+      el.pause();
+    }
+  }, []);
+
+  /** Shows the video picture full screen (MP4 / MOV files only). */
+  const requestVideoFullscreen = useCallback(() => {
+    const el = audioRef.current as HTMLVideoElement | null;
+    if (!el || !el.requestFullscreen) return;
+    const promise = el.requestFullscreen();
+    if (promise) void promise.catch(() => {});
+  }, []);
+
+  const seekAudioBy = useCallback((delta: number) => {
+    const el = audioRef.current;
+    if (!el) return;
+    const limit = Number.isFinite(el.duration) ? el.duration : el.currentTime + Math.max(0, delta);
+    el.currentTime = Math.max(0, Math.min(limit, el.currentTime + delta));
+    setAudioTime(el.currentTime);
+  }, []);
+
+  const handleRemoveAudio = async () => {
+    if (!window.confirm('Remove the audio file from this book?')) return;
+    audioRef.current?.pause();
+    await dbService.removeBookAudio(book.id);
+    await onBookUpdated?.(book.id);
+  };
+
+  /** True once the audio file is ready — Space / Z / X then control it. */
+  const hasAudio = Boolean(audioUrl);
+  /** Seconds the Z / X keys move (Settings → Audio Seek Step). */
+  const audioStep = settings.audioSeekStep || 1;
+  /** Some files (MP4 / MOV) are video containers — play them in a video
+   *  element, which still gives the sound track. */
+  const audioIsVideo = audioMimeType.startsWith('video/');
+
+  /** Current marks, readable inside key handlers without stale closures. */
+  const marksRef = useRef<number[]>(book.audioMarks || []);
+  /** Shift hold timer: a long hold removes a mark instead of adding one. */
+  const shiftTimerRef = useRef<number | null>(null);
+  const shiftLongFiredRef = useRef(false);
+
+  /** Marks belong to one audio file: reload them when the file changes. */
+  useEffect(() => {
+    const marks = book.audioMarks || [];
+    marksRef.current = marks;
+    setAudioMarks(marks);
+  }, [book.id, book.audioFileName]);
+
+  /** Saves marks to the book and refreshes the library card. */
+  const persistMarks = useCallback(
+    (next: number[]) => {
+      marksRef.current = next;
+      setAudioMarks(next);
+      void dbService
+        .saveBookAudioMarks(book.id, next)
+        .then(() => onBookUpdated?.(book.id))
+        .catch((err) => {
+          console.error('Failed to save audio marks:', err);
+        });
+    },
+    [book.id, onBookUpdated],
+  );
+
+  /** Shift: mark the current second so Z can return to it. */
+  const addAudioMark = useCallback(() => {
+    const el = audioRef.current;
+    if (!el || !Number.isFinite(el.currentTime)) return;
+    const t = Math.round(el.currentTime * 10) / 10;
+    if (marksRef.current.some((m) => Math.abs(m - t) < 0.3)) return;
+    persistMarks([...marksRef.current, t].sort((a, b) => a - b));
+  }, [persistMarks]);
+
+  /** Long Shift: remove the mark closest to the current playhead. */
+  const removeNearestAudioMark = useCallback(() => {
+    const el = audioRef.current;
+    const marks = marksRef.current;
+    if (!el || marks.length === 0) return;
+    const t = el.currentTime;
+    let nearest = marks[0];
+    for (const m of marks) {
+      if (Math.abs(m - t) < Math.abs(nearest - t)) nearest = m;
+    }
+    persistMarks(marks.filter((m) => m !== nearest));
+  }, [persistMarks]);
+
+  /** Z: jump to the last mark at or before the playhead and keep playing.
+   *  Returns false when there is no mark behind — the caller steps back
+   *  by the ordinary number of seconds. */
+  const jumpToLastAudioMark = useCallback((): boolean => {
+    const el = audioRef.current;
+    const marks = marksRef.current;
+    if (!el || marks.length === 0) return false;
+    const behind = marks.filter((m) => m <= el.currentTime + 0.25);
+    if (behind.length === 0) return false;
+    const target = behind[behind.length - 1];
+    el.currentTime = target;
+    setAudioTime(target);
+    void el.play().catch(() => {
+      setAudioError('This audio file cannot play on this device.');
+    });
+    return true;
+  }, []);
+
+  /** Shared handlers for the audio / video element that carries the sound. */
+  const audioMediaEvents = {
+    onLoadedMetadata: (e: React.SyntheticEvent<HTMLMediaElement>) => {
+      const el = e.currentTarget;
+      const resume = Math.max(0, Math.min(el.duration || 0, resumeAudioAtRef.current));
+      if (resume > 0) {
+        el.currentTime = resume;
+        setAudioTime(resume);
+      }
+      setAudioDuration(el.duration || 0);
+    },
+    onTimeUpdate: (e: React.SyntheticEvent<HTMLMediaElement>) => {
+      const t = e.currentTarget.currentTime;
+      setAudioTime(t);
+      // Persist every ~5s so closing the tab mid-play still resumes.
+      if (Date.now() - audioSavedAtRef.current > 5000) {
+        audioSavedAtRef.current = Date.now();
+        saveAudioPosition();
+      }
+    },
+    onDurationChange: (e: React.SyntheticEvent<HTMLMediaElement>) =>
+      setAudioDuration(e.currentTarget.duration || 0),
+    onPlay: () => setAudioPlaying(true),
+    onPause: () => {
+      setAudioPlaying(false);
+      saveAudioPosition();
+    },
+    onEnded: () => {
+      setAudioPlaying(false);
+      saveAudioPosition();
+    },
+    onError: () => setAudioError('This audio file cannot play on this device.'),
+  };
 
   /** Rebuilds the note's pages from the sentence rows (grouped by
    *  pageIndex/paragraph) for the editor prefill. */
@@ -341,6 +564,36 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       if (!settings.keyboardShortcutsEnabled) return;
 
+      // With an audio file loaded, the listening controls own these keys.
+      if (hasAudio) {
+        if (e.key === ' ') {
+          e.preventDefault();
+          toggleAudio();
+          return;
+        }
+        if (e.key === 'Shift' && !e.repeat) {
+          // Mark on release; a long hold removes the nearest mark instead.
+          shiftLongFiredRef.current = false;
+          if (shiftTimerRef.current) window.clearTimeout(shiftTimerRef.current);
+          shiftTimerRef.current = window.setTimeout(() => {
+            shiftTimerRef.current = null;
+            shiftLongFiredRef.current = true;
+            removeNearestAudioMark();
+          }, 500);
+          return;
+        }
+        if (e.key === 'z' || e.key === 'Z') {
+          e.preventDefault();
+          if (!jumpToLastAudioMark()) seekAudioBy(-audioStep);
+          return;
+        }
+        if (e.key === 'x' || e.key === 'X') {
+          e.preventDefault();
+          seekAudioBy(audioStep);
+          return;
+        }
+      }
+
       if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault();
         goToNext();
@@ -352,7 +605,47 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [goToNext, goToPrev, settings, stagedTokens, handleRegisterFromStagedTokens]);
+  }, [
+    goToNext,
+    goToPrev,
+    settings,
+    audioStep,
+    stagedTokens,
+    handleRegisterFromStagedTokens,
+    hasAudio,
+    toggleAudio,
+    seekAudioBy,
+    jumpToLastAudioMark,
+    removeNearestAudioMark,
+  ]);
+
+  // Shift release turns a short press into a mark; a long hold already
+  // removed the nearest mark while the key was down.
+  useEffect(() => {
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key !== 'Shift') return;
+      if (shiftTimerRef.current) {
+        window.clearTimeout(shiftTimerRef.current);
+        shiftTimerRef.current = null;
+      }
+      if (shiftLongFiredRef.current) {
+        shiftLongFiredRef.current = false;
+        return;
+      }
+      if (!hasAudio) return;
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      addAudioMark();
+    };
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keyup', handleKeyUp);
+      if (shiftTimerRef.current) {
+        window.clearTimeout(shiftTimerRef.current);
+        shiftTimerRef.current = null;
+      }
+    };
+  }, [hasAudio, addAudioMark]);
 
   const handleRightClickToken = (token: TokenSpan, _e: React.MouseEvent) => {
     if (!token.isWord || !token.cleanWord) return;
@@ -533,6 +826,150 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Book audio bar: listen to the file while reading the sentences.
+          Space plays / stops, Z goes back 1s, X goes forward 1s. */}
+      {book.audioFileName && (
+        <div className="shrink-0 py-2 border-b border-stone-200/80 dark:border-stone-800">
+          {/* MP4 / MOV: the picture sits above the controls. Hiding it keeps
+              the sound playing (the element stays mounted, only clipped). */}
+          {audioIsVideo && (
+            <div className={videoVisible ? 'flex justify-center mb-2' : 'sr-only'}>
+              <video
+                ref={(el) => {
+                  audioRef.current = el;
+                }}
+                src={audioUrl || undefined}
+                preload="metadata"
+                playsInline
+                onClick={toggleAudio}
+                className={
+                  videoVisible
+                    ? 'w-full max-h-[70vh] rounded-lg bg-black object-contain cursor-pointer'
+                    : undefined
+                }
+                {...audioMediaEvents}
+              />
+            </div>
+          )}
+          <div className="flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-300">
+            {!audioIsVideo && (
+              <audio
+                ref={(el) => {
+                  audioRef.current = el;
+                }}
+                src={audioUrl || undefined}
+                preload="metadata"
+                className="hidden"
+                {...audioMediaEvents}
+              />
+            )}
+            <button
+              onClick={toggleAudio}
+              disabled={!hasAudio}
+              className="shrink-0 p-1.5 rounded-lg bg-stone-800 text-white hover:bg-stone-700 disabled:opacity-40 transition-colors"
+              title={audioPlaying ? 'Stop (Space)' : 'Play (Space)'}
+            >
+              {audioPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              onClick={() => {
+                if (!jumpToLastAudioMark()) seekAudioBy(-audioStep);
+              }}
+              disabled={!hasAudio}
+              className="shrink-0 p-1.5 rounded-lg text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
+              title={
+                audioMarks.length > 0 ? 'Back to the last mark (Z)' : `Back ${audioStep}s (Z)`
+              }
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => seekAudioBy(audioStep)}
+              disabled={!hasAudio}
+              className="shrink-0 p-1.5 rounded-lg text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
+              title={`Forward ${audioStep}s (X)`}
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+            </button>
+            {audioIsVideo && hasAudio && (
+              <>
+                <button
+                  onClick={() => setVideoVisible((v) => !v)}
+                  className="shrink-0 p-1.5 rounded-lg text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+                  title={videoVisible ? 'Hide the video picture' : 'Show the video picture'}
+                >
+                  {videoVisible ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                {videoVisible && (
+                  <button
+                    onClick={requestVideoFullscreen}
+                    className="shrink-0 p-1.5 rounded-lg text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+                    title="Full screen"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </>
+            )}
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-stone-500">
+              {formatAudioTime(audioTime)} / {formatAudioTime(audioDuration)}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={Number.isFinite(audioDuration) && audioDuration > 0 ? audioDuration : 0}
+              step={0.1}
+              value={Math.min(audioTime, Number.isFinite(audioDuration) ? audioDuration : 0)}
+              onChange={(e) => {
+                const el = audioRef.current;
+                if (!el) return;
+                const next = Number(e.target.value);
+                el.currentTime = next;
+                setAudioTime(next);
+              }}
+              disabled={!hasAudio}
+              className="flex-1 min-w-16 h-1 bg-stone-300 dark:bg-stone-700 rounded-lg appearance-none cursor-pointer accent-stone-700"
+              title="Seek"
+            />
+            <span
+              className="hidden sm:inline truncate max-w-40 text-[10px] text-stone-400"
+              title={book.audioFileName}
+            >
+              {book.audioFileName}
+            </span>
+            {audioMarks.length > 0 && (
+              <span
+                className="shrink-0 font-mono text-[10px] text-amber-600 dark:text-amber-400"
+                title={`Marks: ${audioMarks
+                  .map((m) => formatAudioTime(m))
+                  .join(', ')} · hold Shift to remove the nearest one`}
+              >
+                ● {audioMarks.length}
+              </span>
+            )}
+            <button
+              onClick={handleRemoveAudio}
+              className="shrink-0 p-1 rounded-md text-stone-400 hover:text-rose-600 transition-colors"
+              title="Remove the audio file from this book"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {audioError && (
+            <div className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">{audioError}</div>
+          )}
+          <div className="mt-1 text-[10px] text-stone-400">
+            {audioIsVideo ? 'Tap the picture: play / stop · ' : ''}
+            Space: play / stop · Shift: mark this spot · hold Shift: remove the nearest mark
+            · Z: last mark / back {audioStep}s · X: forward {audioStep}s
+          </div>
+        </div>
+      )}
 
       {/* NOTE attachments strip: the CURRENT page's media only — one video
           tops its page's text, other pages' media appears when you reach them */}
