@@ -31,8 +31,8 @@ interface TrainingViewProps {
   books: Book[];
   /** Test grade (A-E) per vocabulary id (undefined = no grade yet). */
   grades?: Map<string, VocabularyGrade>;
-  /** Called after a test answer is saved (refreshes grade badges). */
-  onTrainingDataChanged?: () => void;
+  /** Called after a test answer is saved (refreshes grade badges and queues upload). */
+  onTrainingDataChanged?: (log?: TrainingLog) => void;
 }
 
 /** How long the answer flash stays visible before the next question. */
@@ -310,7 +310,7 @@ const TrainingView: React.FC<TrainingViewProps> = ({
       try {
         // Test answers are recorded only: state, streak and schedule stay as they are.
         await dbService.saveTrainingLog(log);
-        onTrainingDataChanged?.();
+        onTrainingDataChanged?.(log);
       } catch (err) {
         console.error('Failed to save test answer:', err);
       }

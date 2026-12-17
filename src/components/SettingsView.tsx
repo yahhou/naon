@@ -17,7 +17,7 @@ import {
   loginCloudAccount,
   logoutCloudAccount,
   registerCloudAccount,
-  syncVocabularyNow,
+  syncAllNow,
   watchCloudUser,
 } from '../services/cloudSync';
 import { dbService } from '../services/db';
@@ -166,10 +166,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (action === 'login') await loginCloudAccount(cloudEmail, cloudPassword);
       if (action === 'logout') await logoutCloudAccount();
       if (action === 'sync' && cloudUser) {
-        const result = await syncVocabularyNow(cloudUser);
+        const result = await syncAllNow(cloudUser);
         onDataImported();
         await refreshWordReminders(await dbService.getAllVocabulary());
-        setSuccessMessage(`Words synced (${result.added} added, ${result.updated} updated).`);
+        setSuccessMessage(
+          `Sync complete (words: +${result.wordsAdded} added, ${result.wordsUpdated} updated; test history: +${result.logsAdded} added, ${result.logsUpdated} updated).`,
+        );
       }
     } catch (err: any) {
       setErrorMessage(err?.message || 'Cloud sync failed.');
@@ -471,7 +473,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </h3>
           </div>
           <p className="text-xs text-stone-500 mb-4 leading-relaxed">
-            Syncs registered words and meanings through your private Firebase account. Use the same email and password on both devices. Books and reading data stay on each device.
+            Syncs registered words, meanings and test ranks through your private Firebase account. Use the same email and password on both devices. Tap "Sync now" to fetch changes from the other device; new words and test answers upload automatically. Books and reading data stay on each device.
           </p>
           {!isCloudSyncConfigured() ? (
             <p className="text-xs text-amber-700 dark:text-amber-400">

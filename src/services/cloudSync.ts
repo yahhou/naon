@@ -11,7 +11,9 @@ import {
   doc,
   getDocs,
   initializeFirestore,
+  query,
   setDoc,
+  where,
   type Firestore,
 } from 'firebase/firestore';
 import { getApp, getApps, initializeApp } from 'firebase/app';
@@ -88,23 +90,16 @@ let automaticSyncTimer: number | null = null;
 let syncInProgress = false;
 let syncRequestedAgain = false;
 
-export function startAutomaticVocabularySync(onCloudChange: () => void): () => void {
+/** Tracks the signed-in cloud user. Downloads happen only on the explicit
+ *  "Sync now" button (Settings) to stay well inside the Firestore free tier;
+ *  local edits and test answers are uploaded as single writes. */
+export function startAutomaticVocabularySync(_onCloudChange: () => void): () => void {
   const unsubscribe = watchCloudUser((user) => {
     currentUser = user;
-    if (user) queueVocabularySync(onCloudChange);
   });
-  const pollTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') queueVocabularySync(onCloudChange);
-  }, 5 * 60 * 1000);
-  const onVisibility = () => {
-    if (document.visibilityState === 'visible') queueVocabularySync(onCloudChange);
-  };
-  document.addEventListener('visibilitychange', onVisibility);
   return () => {
     currentUser = null;
     unsubscribe();
-    window.clearInterval(pollTimer);
-    document.removeEventListener('visibilitychange', onVisibility);
     if (automaticSyncTimer !== null) window.clearTimeout(automaticSyncTimer);
   };
 }
@@ -120,8 +115,7 @@ export function queueVocabularySync(onCloudChange?: () => void): void {
     syncInProgress = true;
     try {
       const result = await syncVocabularyNow(currentUser!);
-      const logResult = await syncTrainingLogsNow(currentUser!);
-      if (result.added + result.updated + logResult.added + logResult.updated > 0) onCloudChange?.();
+      if (result.added + result.updated > 0) onCloudChange?.();
     } catch (error) {
       console.warn('Naon cloud sync failed:', error);
     } finally {
@@ -347,26 +341,104 @@ function parseCloudTrainingLog(raw: unknown): CloudTrainingLog | null {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Training history sync (tags what grades are derived from)
+//
+// Writes: each finished test answer is uploaded directly as ONE document
+// write (no reads).
+// Reads: only the explicit "Sync now" button reads. Test logs are fetched
+// incrementally: only documents at/after the last seen timestamp (with a
+// 1-hour overlap for device clock differences), deduped by id.
+
+const TEST_SYNC_BUFFER_MS = 60 * 60 * 1000;
+const uploadedKey = (uid: string) => `naon.cloud-training-uploaded-${uid}`;
+const highestKey = (uid: string) => `naon.cloud-training-high-${uid}`;
+
+function getUploadedIds(uid: string): Set<string> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(uploadedKey(uid)) || '[]');
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveUploadedIds(uid: string, ids: Set<string>): void {
+  try {
+    const list = Array.from(ids).slice(-5000);
+    localStorage.setItem(uploadedKey(uid), JSON.stringify(list));
+  } catch {
+    // Storage full / unavailable: the next sync just re-checks local logs.
+  }
+}
+
+function getHighestSyncedAt(uid: string): number {
+  const value = Number(localStorage.getItem(highestKey(uid)) || '0');
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function setHighestSyncedAt(uid: string, ts: number): void {
+  try {
+    if (ts > getHighestSyncedAt(uid)) localStorage.setItem(highestKey(uid), String(ts));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+/** Uploads one test answer directly (1 write, 0 reads). */
+export async function uploadTrainingLog(log: TrainingLog): Promise<void> {
+  if (!currentUser || !isCloudSyncConfigured() || log.mode !== 'test') return;
+  try {
+    const { firestore } = services();
+    const logsCol = collection(firestore, 'users', currentUser.uid, 'trainingLogs');
+    await setDoc(doc(logsCol, encodeURIComponent(log.id)), toCloudTrainingLog(log));
+    const uploaded = getUploadedIds(currentUser.uid);
+    uploaded.add(log.id);
+    saveUploadedIds(currentUser.uid, uploaded);
+    setHighestSyncedAt(currentUser.uid, log.reviewedAt);
+  } catch (error) {
+    console.warn('Naon training log upload failed:', error);
+  }
+}
+
 /**
- * Merge this device's TEST answer history with the cloud copy. Test logs are
- * what grades (A-E) are derived from, so syncing them keeps ranks identical on
- * every signed-in device. Logs are merged by id and never removed.
+ * Merges TEST answer history with the cloud copy (manual sync). Test logs are
+ * what grades (A-E) are derived from, so this keeps ranks identical on every
+ * signed-in device. Local logs not yet uploaded are pushed; cloud logs newer
+ * than the last sync are fetched, saved locally and deduped by id.
  */
 export async function syncTrainingLogsNow(user: User): Promise<{ added: number; updated: number }> {
   const { firestore } = services();
   const logsCol = collection(firestore, 'users', user.uid, 'trainingLogs');
-  const snapshot = await getDocs(logsCol);
-  const cloudById = new Map<string, CloudTrainingLog>();
-  for (const row of snapshot.docs) {
-    const parsed = parseCloudTrainingLog(row.data());
-    if (parsed) cloudById.set(parsed.id, parsed);
-  }
   const localLogs = (await dbService.getAllTrainingLogs()).filter((log) => log.mode === 'test');
   const localIds = new Set(localLogs.map((log) => log.id));
+  const uploaded = getUploadedIds(user.uid);
   let added = 0;
   let updated = 0;
 
-  for (const remote of cloudById.values()) {
+  // 1. Push local test logs that were not uploaded yet (1 write each, no reads).
+  for (const log of localLogs) {
+    if (uploaded.has(log.id)) continue;
+    await setDoc(doc(logsCol, encodeURIComponent(log.id)), toCloudTrainingLog(log));
+    uploaded.add(log.id);
+    added++;
+  }
+  if (added > 0) saveUploadedIds(user.uid, uploaded);
+
+  // 2. Fetch only newer cloud logs (incremental read, first sync = all).
+  const highest = Math.max(
+    getHighestSyncedAt(user.uid),
+    localLogs.reduce((max, log) => Math.max(max, log.reviewedAt), 0),
+  );
+  const since = Math.max(0, highest - TEST_SYNC_BUFFER_MS);
+  const snapshot = since > 0
+    ? await getDocs(query(logsCol, where('reviewedAt', '>=', since)))
+    : await getDocs(logsCol);
+  let maxSeen = highest;
+  for (const row of snapshot.docs) {
+    const remote = parseCloudTrainingLog(row.data());
+    if (!remote) continue;
+    maxSeen = Math.max(maxSeen, remote.reviewedAt);
     if (localIds.has(remote.id)) continue;
     await dbService.saveTrainingLog({
       id: remote.id,
@@ -377,13 +449,26 @@ export async function syncTrainingLogsNow(user: User): Promise<{ added: number; 
       ...(remote.format ? { format: remote.format } : {}),
       ...(remote.pickedVocabularyId ? { pickedVocabularyId: remote.pickedVocabularyId } : {}),
     });
+    localIds.add(remote.id);
     added++;
   }
-
-  for (const log of localLogs) {
-    if (cloudById.has(log.id)) continue;
-    await setDoc(doc(logsCol, encodeURIComponent(log.id)), toCloudTrainingLog(log));
-    added++;
-  }
+  if (maxSeen > 0) setHighestSyncedAt(user.uid, maxSeen);
   return { added, updated };
+}
+
+/** Manual sync: words (full merge) + test history (incremental). */
+export async function syncAllNow(user: User): Promise<{
+  wordsAdded: number;
+  wordsUpdated: number;
+  logsAdded: number;
+  logsUpdated: number;
+}> {
+  const words = await syncVocabularyNow(user);
+  const logs = await syncTrainingLogsNow(user);
+  return {
+    wordsAdded: words.added,
+    wordsUpdated: words.updated,
+    logsAdded: logs.added,
+    logsUpdated: logs.updated,
+  };
 }

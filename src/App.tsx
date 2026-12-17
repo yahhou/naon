@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Book, Sentence, Vocabulary, Appearance, ReadingSettings, VocabularyStatus } from './types';
+import { Book, Sentence, Vocabulary, Appearance, ReadingSettings, VocabularyStatus, TrainingLog } from './types';
 import { VocabularyGrade, computeVocabularyGrades } from './services/training';
 import { dbService, DEFAULT_SETTINGS } from './services/db';
-import { queueCloudVocabularyDelete, queueVocabularySync, startAutomaticVocabularySync } from './services/cloudSync';
+import { queueCloudVocabularyDelete, queueVocabularySync, startAutomaticVocabularySync, uploadTrainingLog } from './services/cloudSync';
 import { refreshWordReminders, startReminderTapFollowUp } from './services/wordReminders';
 import { Navbar } from './components/Navbar';
 import { LibraryView } from './components/LibraryView';
@@ -254,11 +254,12 @@ export default function App() {
 
   useEffect(() => startAutomaticVocabularySync(refreshAfterCloudSync), [refreshAfterCloudSync]);
 
-  // Saving a test answer also queues a cloud sync so ranks reach other devices.
-  const handleTrainingDataChanged = useCallback(async () => {
+  // Saving a test answer uploads that single log (1 write, no reads) so ranks
+  // reach other devices without downloading the whole history each time.
+  const handleTrainingDataChanged = useCallback(async (log?: TrainingLog) => {
     await refreshTrainingStates();
-    queueVocabularySync(refreshAfterCloudSync);
-  }, [refreshTrainingStates, refreshAfterCloudSync]);
+    if (log?.mode === 'test') void uploadTrainingLog(log);
+  }, [refreshTrainingStates]);
 
   // Tapping a word reminder jumps to the Vocabulary tab with that expression
   // typed into the search box, so the matching entries are listed. Acknowledging
