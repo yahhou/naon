@@ -16,7 +16,7 @@ import {
 } from 'firebase/firestore';
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import { dbService } from './db';
-import type { Vocabulary } from '../types';
+import type { TrainingLog, Vocabulary } from '../types';
 
 interface CloudVocabulary {
   id: string;
@@ -96,10 +96,15 @@ export function startAutomaticVocabularySync(onCloudChange: () => void): () => v
   const pollTimer = window.setInterval(() => {
     if (document.visibilityState === 'visible') queueVocabularySync(onCloudChange);
   }, 5 * 60 * 1000);
+  const onVisibility = () => {
+    if (document.visibilityState === 'visible') queueVocabularySync(onCloudChange);
+  };
+  document.addEventListener('visibilitychange', onVisibility);
   return () => {
     currentUser = null;
     unsubscribe();
     window.clearInterval(pollTimer);
+    document.removeEventListener('visibilitychange', onVisibility);
     if (automaticSyncTimer !== null) window.clearTimeout(automaticSyncTimer);
   };
 }
@@ -115,7 +120,8 @@ export function queueVocabularySync(onCloudChange?: () => void): void {
     syncInProgress = true;
     try {
       const result = await syncVocabularyNow(currentUser!);
-      if (result.added + result.updated > 0) onCloudChange?.();
+      const logResult = await syncTrainingLogsNow(currentUser!);
+      if (result.added + result.updated + logResult.added + logResult.updated > 0) onCloudChange?.();
     } catch (error) {
       console.warn('Naon cloud sync failed:', error);
     } finally {
@@ -292,5 +298,92 @@ export async function syncVocabularyNow(user: User): Promise<{ added: number; up
   }
 
   if (pendingDeletes.length) localStorage.removeItem(tombstoneKey);
+  return { added, updated };
+}
+
+interface CloudTrainingLog {
+  id: string;
+  vocabularyId: string;
+  result: TrainingLog['result'];
+  reviewedAt: number;
+  mode?: TrainingLog['mode'];
+  format?: TrainingLog['format'];
+  pickedVocabularyId?: string;
+}
+
+function toCloudTrainingLog(log: TrainingLog): CloudTrainingLog {
+  return {
+    id: log.id,
+    vocabularyId: log.vocabularyId,
+    result: log.result,
+    reviewedAt: log.reviewedAt,
+    mode: log.mode,
+    format: log.format,
+    pickedVocabularyId: log.pickedVocabularyId,
+  };
+}
+
+function parseCloudTrainingLog(raw: unknown): CloudTrainingLog | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== 'string' || !r.id.trim()) return null;
+  if (typeof r.vocabularyId !== 'string' || !r.vocabularyId.trim()) return null;
+  if (r.result !== 'remembered' && r.result !== 'forgotten') return null;
+  if (typeof r.reviewedAt !== 'number' || !Number.isFinite(r.reviewedAt) || r.reviewedAt <= 0) return null;
+  if (r.mode !== 'test') return null;
+  const format = r.format === 'choice' || r.format === 'fill' || r.format === 'order' || r.format === 'spell'
+    ? r.format
+    : undefined;
+  return {
+    id: r.id,
+    vocabularyId: r.vocabularyId,
+    result: r.result,
+    reviewedAt: r.reviewedAt,
+    mode: 'test',
+    ...(format ? { format } : {}),
+    ...(typeof r.pickedVocabularyId === 'string' && r.pickedVocabularyId
+      ? { pickedVocabularyId: r.pickedVocabularyId }
+      : {}),
+  };
+}
+
+/**
+ * Merge this device's TEST answer history with the cloud copy. Test logs are
+ * what grades (A-E) are derived from, so syncing them keeps ranks identical on
+ * every signed-in device. Logs are merged by id and never removed.
+ */
+export async function syncTrainingLogsNow(user: User): Promise<{ added: number; updated: number }> {
+  const { firestore } = services();
+  const logsCol = collection(firestore, 'users', user.uid, 'trainingLogs');
+  const snapshot = await getDocs(logsCol);
+  const cloudById = new Map<string, CloudTrainingLog>();
+  for (const row of snapshot.docs) {
+    const parsed = parseCloudTrainingLog(row.data());
+    if (parsed) cloudById.set(parsed.id, parsed);
+  }
+  const localLogs = (await dbService.getAllTrainingLogs()).filter((log) => log.mode === 'test');
+  const localIds = new Set(localLogs.map((log) => log.id));
+  let added = 0;
+  let updated = 0;
+
+  for (const remote of cloudById.values()) {
+    if (localIds.has(remote.id)) continue;
+    await dbService.saveTrainingLog({
+      id: remote.id,
+      vocabularyId: remote.vocabularyId,
+      result: remote.result,
+      reviewedAt: remote.reviewedAt,
+      mode: 'test',
+      ...(remote.format ? { format: remote.format } : {}),
+      ...(remote.pickedVocabularyId ? { pickedVocabularyId: remote.pickedVocabularyId } : {}),
+    });
+    added++;
+  }
+
+  for (const log of localLogs) {
+    if (cloudById.has(log.id)) continue;
+    await setDoc(doc(logsCol, encodeURIComponent(log.id)), toCloudTrainingLog(log));
+    added++;
+  }
   return { added, updated };
 }

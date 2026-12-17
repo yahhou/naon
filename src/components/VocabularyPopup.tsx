@@ -29,7 +29,7 @@ export const VocabularyPopup: React.FC<VocabularyPopupProps> = ({
 
   return (
     <div
-      className={`w-72 p-4 rounded-2xl shadow-xl text-left z-50 transition-all border-none outline-none select-text ${
+      className={`relative w-72 p-4 rounded-2xl shadow-xl text-left z-50 transition-all border-none outline-none select-text ${
         isDark
           ? 'bg-stone-900 text-stone-100 shadow-black/80'
           : settings.theme === 'sepia'
@@ -38,26 +38,10 @@ export const VocabularyPopup: React.FC<VocabularyPopupProps> = ({
       }`}
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Header: Term, plus Edit / Delete in the top-right corner. */}
-      <div className="flex items-start justify-between gap-2 mb-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
-            <h4 className="text-base font-serif font-bold tracking-tight truncate max-w-[150px]">
-              {displayTitle}
-            </h4>
-            <span className="text-[9px] uppercase font-mono px-1.5 py-0.5 rounded font-medium bg-stone-100 dark:bg-stone-800 text-stone-500">
-              {isDisc ? 'Discontinuous' : vocabulary.type === 'continuous' ? 'Phrase' : 'Word'}
-            </span>
-          </div>
-
-          {vocabulary.ipa && (
-            <div className="text-xs text-stone-400 font-mono">
-              {vocabulary.ipa}
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0">
+      {/* Edit / Delete pinned to the top-right corner so the meaning starts
+          right at the top of the popup. */}
+      <div className="absolute top-2 right-2 flex items-center gap-0.5">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             onClick={(e) => {
               e.stopPropagation();
@@ -85,9 +69,15 @@ export const VocabularyPopup: React.FC<VocabularyPopupProps> = ({
         </div>
       </div>
 
+      {vocabulary.ipa && (
+        <div className="text-xs text-stone-400 font-mono mb-1 pr-12">
+          {vocabulary.ipa}
+        </div>
+      )}
+
       {/* Meanings (senses). Same spelling can carry several meanings; each is
           kept with its own source sentence on the Vocabulary page. */}
-      <div className="mb-2 space-y-1 whitespace-pre-wrap">
+      <div className="mb-2 space-y-1 whitespace-pre-wrap pr-12">
         {senses.length > 1
           ? senses.map((sense, i) => (
               <p key={sense.id} className="text-sm font-medium leading-snug flex gap-1.5 text-orange-500 dark:text-orange-400">

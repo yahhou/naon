@@ -1093,6 +1093,17 @@ class DatabaseService {
     });
   }
 
+  /** Writes ONLY a history row (Test mode: no state / schedule change). */
+  async saveTrainingLog(log: TrainingLog): Promise<void> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('trainingLogs', 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.objectStore('trainingLogs').put(log);
+    });
+  }
+
   /** Full answer history (backup / transfer export). */
   async getAllTrainingLogs(): Promise<TrainingLog[]> {
     const db = await this.getDB();

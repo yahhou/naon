@@ -6,9 +6,11 @@ import {
   Trash2,
   BookOpen,
   Layers,
-  Star,
+  ChevronDown,
 } from 'lucide-react';
 import { Book, Vocabulary, ReadingSettings } from '../types';
+import { VocabularyGrade } from '../services/training';
+import { GRADE_STYLES } from '../utils/gradeStyles';
 import { getSenses } from '../utils/vocabDisplay';
 import { HighlightedText } from './HighlightedText';
 
@@ -68,7 +70,7 @@ const PAGE_SIZE = 30;
 
 interface VocabCardProps {
   item: Vocabulary;
-  mastered?: boolean;
+  grade?: VocabularyGrade;
   onEditVocab: (vocab: Vocabulary) => void;
   onDeleteVocab: (vocabId: string) => void;
   /** Delete the whole book and everything learned from it. */
@@ -84,7 +86,7 @@ interface VocabCardProps {
  */
 const VocabCard = React.memo<VocabCardProps>(function VocabCard({
   item,
-  mastered,
+  grade,
   onEditVocab,
   onDeleteVocab,
   onDeleteSourceBook,
@@ -108,63 +110,71 @@ const VocabCard = React.memo<VocabCardProps>(function VocabCard({
   }, [senses, item.sourceSentence]);
   const numbered = senses.length > 1;
 
+  // Registered words start at grade E.
+  const effectiveGrade: VocabularyGrade = grade ?? 'E';
+  const cardClass = GRADE_STYLES[effectiveGrade].vocabCard;
+  const [expanded, setExpanded] = useState(false);
+
   return (
-    <div className="p-4 rounded-xl border border-stone-200/80 dark:border-stone-800 bg-white/80 dark:bg-stone-900/80 hover:border-stone-400 dark:hover:border-stone-600 transition-all shadow-xs">
+    <div
+      onClick={() => setExpanded((v) => !v)}
+      className={`p-4 rounded-xl border transition-all shadow-xs text-white cursor-pointer ${cardClass}`}
+    >
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         {/* Left: Term, IPA, Meaning */}
         <div className="space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-lg font-serif font-bold text-amber-600 dark:text-yellow-400 font-mono">
+            <h3 className="text-lg font-serif font-bold font-mono text-white">
               {displayTitle}
             </h3>
 
-            {/* Mastered in training: the streak threshold was reached. */}
-            {mastered && (
-              <Star
-                className="w-4 h-4 shrink-0 fill-amber-400 stroke-amber-500"
-                aria-label="Mastered in training"
-              />
-            )}
+            {/* Test grade: A (4+ correct) .. E (start). */}
+            <span
+              className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${GRADE_STYLES[effectiveGrade].badge}`}
+              title={`Test grade ${effectiveGrade}`}
+              aria-label={`Test grade ${effectiveGrade}`}
+            >
+              {effectiveGrade}
+            </span>
 
             <span
               className={`text-[9px] uppercase font-mono px-2 py-0.5 rounded font-medium ${
-                isDisc
-                  ? 'bg-stone-200 dark:bg-stone-800 text-stone-700 dark:text-stone-300'
-                  : 'bg-stone-100 dark:bg-stone-800 text-stone-500'
+                isDisc ? 'bg-white/25 text-white' : 'bg-white/15 text-white/85'
               }`}
             >
               {isDisc ? 'Discontinuous' : item.type === 'continuous' ? 'Phrase' : 'Word'}
             </span>
           </div>
 
-          {/* Discontinuous Tokens breakdown */}
-          {isDisc && item.tokens && item.tokens.length > 0 && (
-            <div className="flex items-center gap-1.5 text-xs text-stone-500 font-mono pt-0.5">
-              <Layers className="w-3 h-3 text-stone-500" />
+          {/* Discontinuous Tokens breakdown (details, shown when expanded) */}
+          {expanded && isDisc && item.tokens && item.tokens.length > 0 && (
+            <div className="flex items-center gap-1.5 text-xs text-white/80 font-mono pt-0.5">
+              <Layers className="w-3 h-3 text-white/75" />
               <span>Parts:</span>
               {item.tokens.map((t, idx) => (
                 <React.Fragment key={idx}>
-                  <span className="bg-stone-100 dark:bg-stone-800 px-1 rounded text-stone-700 dark:text-stone-300">
+                  <span className="bg-white/20 px-1 rounded text-white">
                     {t.originalWord || t.normalizedWord}
                   </span>
-                  {idx < item.tokens!.length - 1 && <span className="text-stone-400">···</span>}
+                  {idx < item.tokens!.length - 1 && <span className="text-white/60">···</span>}
                 </React.Fragment>
               ))}
             </div>
           )}
 
-          {item.ipa && (
-            <div className="text-xs font-mono text-stone-400">
+          {expanded && item.ipa && (
+            <div className="text-xs font-mono text-white/70">
               {item.ipa}
             </div>
           )}
 
-          <div className="text-sm font-medium text-stone-800 dark:text-stone-200 pt-0.5 whitespace-pre-wrap">
+          {expanded && (
+          <div className="text-sm font-medium text-white pt-0.5 whitespace-pre-wrap">
             {senses.length > 1 ? (
               <ol className="space-y-1">
                 {senses.map((s, i) => (
                   <li key={s.id} className="flex gap-1.5">
-                    <span className="font-mono text-[10px] text-stone-400 mt-1 shrink-0">{i + 1}</span>
+                    <span className="font-mono text-[10px] text-white/60 mt-1 shrink-0">{i + 1}</span>
                     <HighlightedText text={s.meaning} />
                   </li>
                 ))}
@@ -173,9 +183,10 @@ const VocabCard = React.memo<VocabCardProps>(function VocabCard({
               <HighlightedText text={senses[0]?.meaning || item.meaning} />
             )}
           </div>
+          )}
 
-          {item.explanation && (
-            <div className="mt-1 rounded-lg bg-stone-900 px-2.5 py-2 dark:bg-stone-800">
+          {expanded && item.explanation && (
+            <div className="mt-1 rounded-lg bg-black/30 px-2.5 py-2">
               <p className="whitespace-pre-wrap text-[11px] leading-relaxed text-white">
                 {item.explanation}
               </p>
@@ -187,44 +198,54 @@ const VocabCard = React.memo<VocabCardProps>(function VocabCard({
         <div className="flex sm:flex-col items-end justify-between sm:justify-start gap-2 shrink-0">
           <div className="flex items-center gap-1.5">
             <button
-              onClick={() => onEditVocab(item)}
-              className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEditVocab(item);
+              }}
+              className="p-1.5 rounded-lg text-white/75 hover:text-white hover:bg-white/15 transition-colors"
               title="Edit"
             >
               <Edit3 className="w-4 h-4" />
             </button>
 
             <button
-              onClick={() => {
+              onClick={(e) => {
+                e.stopPropagation();
                 if (window.confirm(`Delete "${displayTitle}"?`)) {
                   onDeleteVocab(item.id);
                 }
               }}
-              className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+              className="p-1.5 rounded-lg text-white/75 hover:text-white hover:bg-white/15 transition-colors"
               title="Delete"
             >
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="text-[11px] text-stone-400 font-mono">
-            {item.appearanceCount || 1} {(item.appearanceCount || 1) === 1 ? 'time' : 'times'}
+          <div className="flex items-center gap-1 text-[11px] text-white/75 font-mono">
+            <span>
+              {item.appearanceCount || 1} {(item.appearanceCount || 1) === 1 ? 'time' : 'times'}
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 transition-transform ${expanded ? 'rotate-180' : ''}`}
+              aria-label={expanded ? 'Hide details' : 'Show details'}
+            />
           </div>
         </div>
       </div>
 
       {/* Source Sentence (context) — one line per sense when several */}
-      {contexts.length > 0 && (
+      {expanded && contexts.length > 0 && (
         <div className="mt-3 flex items-start gap-2">
-          <span className="text-[11px] text-stone-400 shrink-0 mt-0.5">In context:</span>
+          <span className="text-[11px] text-white/70 shrink-0 mt-0.5">In context:</span>
           <div className="space-y-1 min-w-0">
             {contexts.map((c, i) => (
               <p
                 key={c.id}
-                className="text-xs text-stone-600 dark:text-stone-300 font-serif italic leading-relaxed"
+                className="text-xs text-white/85 font-serif italic leading-relaxed"
               >
                 {numbered && (
-                  <span className="font-mono text-[10px] not-italic text-stone-400 mr-1">{i + 1}</span>
+                  <span className="font-mono text-[10px] not-italic text-white/60 mr-1">{i + 1}</span>
                 )}
                 “
                 {termRegex
@@ -238,7 +259,7 @@ const VocabCard = React.memo<VocabCardProps>(function VocabCard({
                         p.hit ? (
                           <span
                             key={j}
-                            className="font-semibold not-italic text-amber-600 dark:text-yellow-400 bg-amber-500/10 dark:bg-yellow-400/10 rounded px-0.5"
+                            className="font-semibold not-italic text-white bg-white/20 rounded px-0.5"
                           >
                             {p.text}
                           </span>
@@ -256,19 +277,20 @@ const VocabCard = React.memo<VocabCardProps>(function VocabCard({
       )}
 
       {/* Source Books */}
-      {item.sourceBooks && item.sourceBooks.length > 0 && (
-        <div className="mt-3 pt-2 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between text-xs text-stone-400">
+      {expanded && item.sourceBooks && item.sourceBooks.length > 0 && (
+        <div className="mt-3 pt-2 border-t border-white/20 flex items-center justify-between text-xs text-white/75">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-[11px]">Encountered in:</span>
             {item.sourceBooks.map((sb) => (
               <span
                 key={sb.bookId}
-                className="inline-flex items-center gap-0.5 pl-2 pr-1 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-[11px] text-stone-700 dark:text-stone-300"
+                className="inline-flex items-center gap-0.5 pl-2 pr-1 py-0.5 rounded-md bg-white/20 text-[11px] text-white"
               >
                 📖 {sb.bookTitle} (×{sb.count})
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
                     if (window.confirm(
                       `Delete "${sb.bookTitle}" and all data learned from it?\n\n`
                       + 'This removes the book, its text, its citations, and the words saved only from this book. This cannot be undone.',
@@ -276,7 +298,7 @@ const VocabCard = React.memo<VocabCardProps>(function VocabCard({
                       onDeleteSourceBook(sb.bookId);
                     }
                   }}
-                  className="rounded p-0.5 text-stone-400 hover:bg-rose-100 hover:text-rose-600 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
+                  className="rounded p-0.5 text-white/70 hover:bg-rose-600/40 hover:text-white"
                   title={`Delete all data for "${sb.bookTitle}"`}
                   aria-label={`Delete all data for ${sb.bookTitle}`}
                 >
@@ -294,8 +316,8 @@ const VocabCard = React.memo<VocabCardProps>(function VocabCard({
 interface VocabularyViewProps {
   vocabularyList: Vocabulary[];
   settings: ReadingSettings;
-  /** Vocab ids that reached the master streak in Training (shown as STAR_FOLLOW). */
-  masteredIds?: Set<string>;
+  /** Test grade (A-E) per vocabulary id; words without a grade are omitted. */
+  grades?: Map<string, VocabularyGrade>;
   /** Query to drop into the search box (word reminders tap). A new `nonce`
    *  re-applies the same query. */
   searchRequest?: { query: string; nonce: number } | null;
@@ -311,7 +333,7 @@ interface VocabularyViewProps {
 export const VocabularyView: React.FC<VocabularyViewProps> = ({
   vocabularyList,
   settings,
-  masteredIds,
+  grades,
   searchRequest,
   books = [],
   onEditVocab,
@@ -551,7 +573,7 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
             <VocabCard
               key={item.id}
               item={item}
-              mastered={masteredIds?.has(item.id)}
+              grade={grades?.get(item.id)}
               onEditVocab={onEditVocab}
               onDeleteVocab={onDeleteVocab}
               onDeleteSourceBook={onDeleteSourceBook}

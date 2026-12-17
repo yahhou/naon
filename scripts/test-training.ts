@@ -10,7 +10,12 @@ import {
   REVIEW_INTERVAL_DAYS,
   applyAnswerToState,
   buildQueue,
+  buildTestChoices,
+  buildTestQueue,
   computeRadarAxes,
+  computeVocabularyGrades,
+  countDistinctMeanings,
+  gradeForCorrectCount,
   computeStatusInsights,
   computeTrainingStats,
   isMasteredState,
@@ -362,6 +367,106 @@ test('computeStatusInsights: recovery = remembered-after-forgot share (min 3 cha
   assert.equal(two.recovery.kind, 'notEnough');
 });
 
+test('test mode: 4 choices, unique meanings, correct meaning always present', () => {
+  const vocabList = [
+    makeVocab('t1', 'alpha'),
+    makeVocab('t2', 'beta'),
+    makeVocab('t3', 'gamma'),
+    makeVocab('t4', 'delta'),
+    makeVocab('t5', 'epsilon'),
+  ];
+  const choices = buildTestChoices(vocabList[0], vocabList);
+  assert.equal(choices.length, 4);
+  assert.equal(choices.filter((c) => c.correct).length, 1);
+  assert.equal(choices.find((c) => c.correct)!.meaning, '意味 alpha');
+  assert.equal(new Set(choices.map((c) => c.meaning)).size, 4);
+  // Wrong choices name their vocabulary id (for later analysis).
+  assert.ok(choices.filter((c) => !c.correct).every((c) => !!c.vocabularyId));
+  assert.equal(choices.find((c) => c.correct)!.vocabularyId, undefined);
+
+  // Same meaning on another word never becomes a distractor.
+  const duplicate = { ...makeVocab('t6', 'alpha2'), meaning: '意味 alpha' };
+  const withDup = buildTestChoices(vocabList[0], [vocabList[0], duplicate, vocabList[1]]);
+  assert.equal(withDup.length, 2);
+  assert.equal(withDup.filter((c) => c.meaning === '意味 alpha').length, 1);
+
+  // No other word → no question.
+  assert.equal(buildTestChoices(vocabList[0], [vocabList[0]]).length, 0);
+  assert.equal(countDistinctMeanings(vocabList), 5);
+});
+
+test('test mode: queue shuffles eligible words and respects the size cap', () => {
+  const withEmpty = { ...makeVocab('empty', 'blank'), meaning: '' };
+  const vocabList = [makeVocab('q1'), makeVocab('q2'), makeVocab('q3', 'three'), withEmpty];
+  const all = buildTestQueue(vocabList, 0);
+  assert.equal(all.length, 3); // blank meaning is skipped
+  const capped = buildTestQueue(vocabList, 2);
+  assert.equal(capped.length, 2);
+  assert.equal(new Set(capped.map((c) => c.vocab.id)).size, 2);
+});
+
+test('grades: start E, 1st correct D, 2nd C, 3rd B, 4th+ A; wrong answers add nothing', () => {
+  assert.equal(gradeForCorrectCount(0), 'E');
+  assert.equal(gradeForCorrectCount(1), 'D');
+  assert.equal(gradeForCorrectCount(2), 'C');
+  assert.equal(gradeForCorrectCount(3), 'B');
+  assert.equal(gradeForCorrectCount(4), 'A');
+  assert.equal(gradeForCorrectCount(5), 'A');
+  assert.equal(gradeForCorrectCount(9), 'A');
+
+  const logs: any = [
+    { id: '1', vocabularyId: 'w1', result: 'remembered', reviewedAt: 1, mode: 'test' },
+    { id: '2', vocabularyId: 'w1', result: 'forgotten', reviewedAt: 2, mode: 'test' },
+    { id: '3', vocabularyId: 'w1', result: 'remembered', reviewedAt: 3, mode: 'test' },
+    { id: '4', vocabularyId: 'w2', result: 'remembered', reviewedAt: 4, mode: 'test' },
+    // Regular-training logs do not count toward test grades.
+    { id: '5', vocabularyId: 'w3', result: 'remembered', reviewedAt: 5 },
+  ];
+  const grades = computeVocabularyGrades(logs);
+  assert.equal(grades.get('w1')?.correctCount, 2);
+  assert.equal(grades.get('w1')?.grade, 'C');
+  assert.equal(grades.get('w2')?.grade, 'D');
+  assert.equal(grades.has('w3'), false);
+});
+
+test('Status aggregation ignores test logs', () => {
+  const now = Date.now();
+  const vocabList = [makeVocab('a'), makeVocab('b')];
+  const logs: any = [
+    { id: 'r1', vocabularyId: 'a', result: 'remembered', reviewedAt: now - 1000, mode: 'regular' },
+    { id: 't1', vocabularyId: 'b', result: 'forgotten', reviewedAt: now - 500, mode: 'test', format: 'choice' },
+    { id: 't2', vocabularyId: 'b', result: 'forgotten', reviewedAt: now - 400, mode: 'test', format: 'choice' },
+  ];
+  const stats = computeTrainingStats(vocabList, [], logs, now, 7);
+  const today = stats.dailyCounts[stats.dailyCounts.length - 1];
+  assert.equal(today.total, 1);
+  assert.equal(today.remembered, 1);
+
+  const ins = computeStatusInsights(logs, now, 7);
+  // Only 1 training answer: below the 5-answer minimum → notEnough (test logs do not count).
+  assert.equal(ins.recentAccuracy.kind, 'notEnough');
+
+  const axes = computeRadarAxes(vocabList, [], logs, now, 7);
+  const practice = axes.find((a) => a.label === 'Practice')!.value;
+  assert.ok(Math.abs(practice - 1 / 7) < 1e-9);
+});
+
+test('sanitizeTrainingLog keeps test metadata', () => {
+  const log = sanitizeTrainingLog({
+    id: 'tl1',
+    vocabularyId: 'a',
+    result: 'forgotten',
+    reviewedAt: 123,
+    mode: 'test',
+    format: 'choice',
+    pickedVocabularyId: 'b',
+  });
+  assert.ok(log);
+  assert.equal(log!.mode, 'test');
+  assert.equal(log!.format, 'choice');
+  assert.equal(log!.pickedVocabularyId, 'b');
+});
+
 // ---------------------------------------------------------------------------
 // DB persistence (fake-indexeddb)
 
@@ -463,4 +568,21 @@ test('planTransfer: training rows follow remapped vocab ids and never overwrite 
   assert.equal(planFresh.toAdd.length, 2);
   assert.equal(planFresh.trainingStatesToAdd.length, 1);
   assert.equal(planFresh.trainingStatesToAdd[0].vocabularyId, 'remote_v2');
+});
+
+// Runs after the strict-count DB tests above so its extra log row stays harmless.
+test('saveTrainingLog writes only the log (no training state)', async () => {
+  const log = sanitizeTrainingLog({
+    id: 'tl_only',
+    vocabularyId: 'no_state_vocab',
+    result: 'forgotten',
+    reviewedAt: 123,
+    mode: 'test',
+    format: 'choice',
+    pickedVocabularyId: 'b',
+  });
+  assert.ok(log);
+  await dbService.saveTrainingLog(log!);
+  assert.equal(await dbService.getTrainingState('no_state_vocab'), null);
+  assert.equal((await dbService.getAllTrainingLogs()).some((l) => l.id === 'tl_only'), true);
 });

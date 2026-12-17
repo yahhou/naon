@@ -150,6 +150,108 @@
 /* Status tab growth bars */
 @keyframes bar-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
 .chart-bar { animation: bar-grow 0.35s ease-out both; transform-origin: bottom; }
+/* Test grade colors: A is gold with a soft INNER twinkle (no glow outside
+   the border, no sliding effect); B red, C blue, D green, E violet. */
+@keyframes grade-gold-twinkle {
+  0% { opacity: 0.25; }
+  100% { opacity: 1; }
+}
+.grade-badge-a {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background-color: #fbbf24;
+  background-image: linear-gradient(135deg, #fde68a 0%, #f59e0b 50%, #fde68a 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6), inset 0 0 8px rgba(255, 255, 255, 0.45);
+}
+.grade-badge-a::after,
+.grade-card-a::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  animation: grade-gold-twinkle 1.6s ease-in-out infinite alternate;
+}
+.grade-badge-a::after {
+  background-image:
+    radial-gradient(circle at 22% 35%, rgba(255, 255, 255, 0.95) 0 1px, transparent 1.8px),
+    radial-gradient(circle at 72% 68%, rgba(255, 255, 255, 0.9) 0 1px, transparent 1.8px),
+    radial-gradient(circle at 52% 22%, rgba(255, 255, 255, 0.75) 0 0.8px, transparent 1.5px);
+}
+.grade-card-a {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background-color: rgba(251, 191, 36, 0.12);
+  background-image: linear-gradient(135deg, rgba(254, 240, 138, 0.35), rgba(251, 191, 36, 0.18));
+  box-shadow: inset 0 0 0 1px rgba(250, 204, 21, 0.55), inset 0 0 14px rgba(250, 204, 21, 0.35);
+}
+.grade-card-a::after {
+  background-image:
+    radial-gradient(circle at 18% 22%, rgba(255, 215, 0, 0.9) 0 1.5px, transparent 3px),
+    radial-gradient(circle at 82% 68%, rgba(255, 255, 255, 0.9) 0 1.2px, transparent 2.5px),
+    radial-gradient(circle at 60% 30%, rgba(255, 215, 0, 0.7) 0 1px, transparent 2px),
+    radial-gradient(circle at 34% 76%, rgba(255, 255, 255, 0.8) 0 1px, transparent 2px);
+  animation-duration: 2.1s;
+}
+.grade-letter-glow {
+  text-shadow: 0 0 8px rgba(250, 204, 21, 0.75);
+}
+@media (prefers-reduced-motion: reduce) {
+  .grade-badge-a::after, .grade-card-a::after, .vocab-card-a::after { animation: none; }
+}
+
+/* Vocabulary cards: rank-colored background with white text.
+   A is gold with an inner twinkle; B red, C blue, D green, E violet;
+   no grade is black. */
+.vocab-card-none {
+  background-color: #1c1f24;
+  border-color: #3f3f46;
+}
+.vocab-card-a {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background-color: #f59e0b;
+  background-image: linear-gradient(135deg, #f59e0b 0%, #fbbf24 50%, #d97706 100%);
+  border-color: #fde68a;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25), inset 0 0 18px rgba(255, 255, 255, 0.25);
+  text-shadow: 0 1px 2px rgba(120, 53, 15, 0.4);
+}
+.vocab-card-a::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-image:
+    radial-gradient(circle at 12% 18%, rgba(255, 255, 255, 0.9) 0 1.5px, transparent 3px),
+    radial-gradient(circle at 84% 28%, rgba(255, 255, 255, 0.85) 0 1.3px, transparent 2.6px),
+    radial-gradient(circle at 64% 74%, rgba(255, 255, 255, 0.85) 0 1.4px, transparent 2.8px),
+    radial-gradient(circle at 28% 82%, rgba(255, 255, 255, 0.75) 0 1px, transparent 2px),
+    radial-gradient(circle at 48% 42%, rgba(255, 255, 255, 0.7) 0 1px, transparent 2px);
+  animation: grade-gold-twinkle 2.1s ease-in-out infinite alternate;
+}
+.vocab-card-b {
+  background-image: linear-gradient(135deg, #ef4444 0%, #b91c1c 100%);
+  border-color: #fca5a5;
+}
+.vocab-card-c {
+  background-image: linear-gradient(135deg, #38bdf8 0%, #1d4ed8 100%);
+  border-color: #93c5fd;
+}
+.vocab-card-d {
+  background-image: linear-gradient(135deg, #34d399 0%, #047857 100%);
+  border-color: #6ee7b7;
+}
+.vocab-card-e {
+  background-image: linear-gradient(135deg, #a78bfa 0%, #6d28d9 100%);
+  border-color: #c4b5fd;
+}
+
 /* Navbar icon row: keep every tab reachable on narrow phones. */
 .tab-nav-scroll {
   overflow-x: auto;

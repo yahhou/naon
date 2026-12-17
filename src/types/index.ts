@@ -188,12 +188,21 @@ export interface TrainingState {
   updatedAt: number;
 }
 
+/** Which mode produced an answer. Missing = 'regular' (legacy rows). */
+export type TrainingLogMode = 'regular' | 'mastered' | 'test';
+
 /** One training answer. Append-only history; ids are unique. */
 export interface TrainingLog {
   id: string;
   vocabularyId: string;
   result: TrainingResult;
   reviewedAt: number;
+  /** Mode that produced this answer (absent on legacy rows = regular). */
+  mode?: TrainingLogMode;
+  /** Test mode only: question format (choice / fill / order / spell). */
+  format?: 'choice' | 'fill' | 'order' | 'spell';
+  /** Test mode only: id of the wrong meaning the user picked. */
+  pickedVocabularyId?: string;
 }
 
 export interface DictionaryEntry {

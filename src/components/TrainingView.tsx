@@ -1,37 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, ChevronDown, Check, Play, RefreshCcw, Star, X } from 'lucide-react';
-import { Appearance, Book, TrainingResult, TrainingState, Vocabulary } from '../types';
+import { BookOpen, ChevronDown, Check, Play, RefreshCcw, Target, X } from 'lucide-react';
+import { Appearance, Book, TrainingLog, TrainingResult, Vocabulary } from '../types';
 import { dbService } from '../services/db';
 import {
+  TestChoice,
+  TestQuestion,
   TrainingCard,
-  applyAnswerToState,
-  buildQueue,
-  demoteMasteredState,
-  isMasteredState,
-  markMasteredPracticed,
-  pickExample,
+  VocabularyGrade,
+  buildTestQuestion,
+  buildTestQueue,
+  countDistinctMeanings,
+  isSpellCorrect,
 } from '../services/training';
-import { HighlightedSentence } from './HighlightedSentence';
+import { getPrimaryMeaning } from '../utils/vocabDisplay';
+import { GRADE_STYLES } from '../utils/gradeStyles';
 import { HighlightedText } from './HighlightedText';
 
 /**
- * The Training tab with two independent modes:
+ * The Training tab: a 4-choice test of the saved words and expressions.
  *
- *  - Regular: the scheduler queue of NON-mastered words; answers persist
- *    (state + log atomically) and feed streaks and the ⭐ logic.
- *  - Master Mode: only mastered words, random order. Remembered answers earn
- *    no log and never touch the streak, mastery or review schedule —
- *    only a "practised today" stamp, so a word answered correctly rests for
- *    the rest of the local day (same rule as Regular Training). A FORGOTTEN
- *    answer demotes the word back to the regular pool (mistake rule):
- *    streak cleared, due immediately.
- *
- *  - Regular mode shows ONLY non-mastered words: once a word is mastered
- *    it never appears in the regular queue again.
- *
- * The Japanese meaning is hidden by default — tap the card to reveal it; the
- * meaning stays until the next card. After a Forgot the card comes back once
- * at the end of the current round (both modes).
+ * Test answers are recorded in the training history with mode 'test' and
+ * never change the review schedule, streak or mastery state.
  */
 
 interface TrainingViewProps {
@@ -40,18 +29,19 @@ interface TrainingViewProps {
   /** Library items (「my expression」等の保存データ) — the checkbox list
    *  the user picks the question source from. */
   books: Book[];
+  /** Test grade (A-E) per vocabulary id (undefined = no grade yet). */
+  grades?: Map<string, VocabularyGrade>;
+  /** Called after a test answer is saved (refreshes grade badges). */
   onTrainingDataChanged?: () => void;
 }
 
-type Mode = 'regular' | 'mastered';
-
-/** How long the result flash stays visible. */
-const FEEDBACK_MS = 1100;
+/** How long the answer flash stays visible before the next question. */
+const TEST_FEEDBACK_MS = 1600;
 
 /** localStorage key: which library items are checked into the question
- *  scope. Missing key = ALL library items (previous behaviour); a stored
- *  (possibly empty) array is honoured as-is so an explicitly unchecked
- *  everything leads to an in-scope empty state, never a silent reset. */
+ *  scope. Missing key = ALL library items; a stored (possibly empty) array
+ *  is honoured as-is so an explicitly unchecked everything leads to an
+ *  in-scope empty state, never a silent reset. */
 const TRAINING_SCOPE_KEY = 'naon.training-selected-books';
 
 function loadSelectedBookIds(): string[] | null {
@@ -66,9 +56,10 @@ function loadSelectedBookIds(): string[] | null {
   }
 }
 
-function saveSelectedBookIds(ids: string[]): void {
+function saveSelectedBookIds(ids: string[] | null): void {
   try {
-    localStorage.setItem(TRAINING_SCOPE_KEY, JSON.stringify(ids));
+    if (ids === null) localStorage.removeItem(TRAINING_SCOPE_KEY);
+    else localStorage.setItem(TRAINING_SCOPE_KEY, JSON.stringify(ids));
   } catch {
     // Storage full / unavailable: the selection just stays session-only.
   }
@@ -79,123 +70,60 @@ interface RoundResult {
   forgotten: number;
 }
 
-/* --- 途中のラウンドの保存 --------------------------------------------------
- * タブを切り替えると TrainingView はアンマウントされ、アプリを閉じると
- * メモリ上の状態は消える。どちらでも「答えた問題の続き」から再開できる
- * よう、ラウンドの並び・現在位置・ラウンド成績を localStorage に残す。
- * 保存するのは単語 id と表示例だけ (単語本体は語彙リストから引き直す)。 */
-const TRAINING_SESSION_KEY = 'naon.training-session';
+type GradeFilter = 'all' | VocabularyGrade;
 
-interface StoredCard {
-  id: string;
-  example: TrainingCard['example'];
-  bonus: boolean;
-  seed: number;
+/** Registered words start at grade E before their first correct test answer. */
+function gradeOf(
+  grades: Map<string, VocabularyGrade> | undefined,
+  vocabId: string,
+): VocabularyGrade {
+  return grades?.get(vocabId) ?? 'E';
 }
 
-interface StoredSession {
-  v: 1;
-  mode: Mode;
-  cards: StoredCard[];
-  index: number;
-  /** 一度だけ出し直した (Forgot) 単語の id — 再開後に二重に積まない。 */
-  requeued: string[];
-  round: RoundResult | null;
+function filterByGrade(
+  vocabulary: Vocabulary[],
+  grades: Map<string, VocabularyGrade> | undefined,
+  filter: GradeFilter,
+): Vocabulary[] {
+  if (filter === 'all') return vocabulary;
+  return vocabulary.filter((vocab) => gradeOf(grades, vocab.id) === filter);
 }
 
-function isStoredExample(value: unknown): value is NonNullable<TrainingCard['example']> {
-  if (!value || typeof value !== 'object') return false;
-  const example = value as { sentenceId?: unknown; text?: unknown; bookTitle?: unknown };
-  return typeof example.sentenceId === 'string' && typeof example.text === 'string'
-    && (example.bookTitle === undefined || typeof example.bookTitle === 'string');
-}
-
-function loadTrainingSession(): StoredSession | null {
-  try {
-    const raw = localStorage.getItem(TRAINING_SESSION_KEY);
-    if (!raw) return null;
-    const value: unknown = JSON.parse(raw);
-    if (!value || typeof value !== 'object') return null;
-    const record = value as { [key: string]: unknown };
-    if (record.v !== 1) return null;
-    if (!Array.isArray(record.cards) || !Array.isArray(record.requeued)) return null;
-    const cards: StoredCard[] = [];
-    for (const entry of record.cards) {
-      if (!entry || typeof entry !== 'object') return null;
-      const card = entry as { [key: string]: unknown };
-      if (typeof card.id !== 'string') return null;
-      cards.push({
-        id: card.id,
-        example: isStoredExample(card.example) ? card.example : null,
-        bonus: card.bonus === true,
-        seed: typeof card.seed === 'number' && Number.isFinite(card.seed) ? card.seed : 0,
-      });
-    }
-    if (cards.length === 0) return null;
-    const index = typeof record.index === 'number' && Number.isFinite(record.index)
-      ? Math.max(0, Math.floor(record.index))
-      : 0;
-    const requeued = record.requeued.filter((id): id is string => typeof id === 'string');
-    const rawRound = record.round;
-    let round: RoundResult | null = null;
-    if (rawRound && typeof rawRound === 'object') {
-      const entry = rawRound as { [key: string]: unknown };
-      const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
-      round = {
-        remembered: count(entry.remembered),
-        forgotten: count(entry.forgotten),
-      };
-    }
-    const mode: Mode = record.mode === 'mastered' ? 'mastered' : 'regular';
-    return { v: 1, mode, cards, index, requeued, round };
-  } catch {
-    return null;
-  }
-}
-
-function saveTrainingSession(session: StoredSession): void {
-  try {
-    localStorage.setItem(TRAINING_SESSION_KEY, JSON.stringify(session));
-  } catch {
-    // ストレージ不可/容量超過: 続きの再開はできないが、トレーニング自体は続く。
-  }
-}
-
-function clearTrainingSession(): void {
-  try {
-    localStorage.removeItem(TRAINING_SESSION_KEY);
-  } catch {
-    // ignore
-  }
-}
-
-const TrainingView: React.FC<TrainingViewProps> = ({ vocabularyList, appearances, books, onTrainingDataChanged }) => {
-  // 保存されたラウンドがあれば、そのモードで開き直す (下の復元処理と揃える)。
-  const [mode, setMode] = useState<Mode>(() => loadTrainingSession()?.mode ?? 'regular');
-  const [states, setStates] = useState<Map<string, TrainingState>>(new Map());
+const TrainingView: React.FC<TrainingViewProps> = ({
+  vocabularyList,
+  appearances,
+  books,
+  grades,
+  onTrainingDataChanged,
+}) => {
   const [queue, setQueue] = useState<TrainingCard[]>([]);
   const [queueIndex, setQueueIndex] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [feedback, setFeedback] = useState<{ result: TrainingResult } | null>(null);
   const [roundResult, setRoundResult] = useState<RoundResult | null>(null);
-  const [revealed, setRevealed] = useState(false);
 
-  // Question scope: which library items feed the training queue.
-  // null = everything (default, pre-feature behaviour); otherwise the
-  // checked item ids — an empty array is honoured as "nothing scoped".
+  // Test state. Default: test every E word (new words start at E).
+  const [gradeFilter, setGradeFilter] = useState<GradeFilter>('E');
+  const [pickedChoice, setPickedChoice] = useState<TestChoice | null>(null);
+  // Order question: indices of tapped word tiles, in the chosen order.
+  const [orderPicked, setOrderPicked] = useState<number[]>([]);
+  // Spelling question: typed answer.
+  const [spellInput, setSpellInput] = useState('');
+  const [testWrong, setTestWrong] = useState<Array<{ term: string; meaning: string }>>([]);
+  // Keep the latest grades in a ref: a grade change mid-test must not rebuild
+  // the current queue (the filter is applied when a test starts).
+  const gradesRef = useRef(grades);
+  gradesRef.current = grades;
+
+  // Question scope: which library items feed the test queue.
+  // null = everything (default); otherwise the checked item ids — an empty
+  // array is honoured as "nothing scoped".
   const [selectedBookIds, setSelectedBookIds] = useState<string[] | null>(() => loadSelectedBookIds());
-  // 既定は閉じた状態 (一行ヘッダ)。
   const [scopeOpen, setScopeOpen] = useState(false);
-
-  const exampleFor = useCallback(
-    (vocab: Vocabulary) => pickExample(vocab, appearances),
-    [appearances],
-  );
 
   // --- question scope (library checkbox filter) ----------------------------
   // vocabularyId → the set of library items the word exists in. A word is in
-  // scope when ANY of its items is checked (a word saved from two sources is
-  // asked for as long as one of them is checked).
+  // scope when ANY of its items is checked.
   const bookIdsByVocab = useMemo(() => {
     const map = new Map<string, Set<string>>();
     const add = (vocabId: string, bookId: string | undefined): void => {
@@ -211,13 +139,8 @@ const TrainingView: React.FC<TrainingViewProps> = ({ vocabularyList, appearances
     return map;
   }, [vocabularyList, appearances]);
 
-  /** Selectable items: every library item, in the Library's own order. Items
-   *  with zero linked words are still listed (count 0) so the scope list
-   *  mirrors the Library — unchecked-by-default items just never add any
-   *  questions. */
   const selectableBooks = books;
 
-  /** Number of saved words each item contributes (shown next to the name). */
   const vocabCountByBook = useMemo(() => {
     const counts = new Map<string, number>();
     for (const vocab of vocabularyList) {
@@ -228,29 +151,40 @@ const TrainingView: React.FC<TrainingViewProps> = ({ vocabularyList, appearances
     return counts;
   }, [vocabularyList, bookIdsByVocab]);
 
+  // Every selectable library item is checked (or no explicit list is stored) =
+  // "All". Words with NO linked library item (e.g. cloud-synced words) belong
+  // to "All" too and must never be dropped by the source filter.
+  const allBooksSelected =
+    selectedBookIds === null ||
+    (selectableBooks.length > 0 &&
+      selectableBooks.every((book) => selectedBookIds.includes(book.id)));
+
   const effectiveVocabulary = useMemo(() => {
     if (selectedBookIds === null) return vocabularyList;
     const selected = new Set(selectedBookIds);
     return vocabularyList.filter((vocab) => {
       const ids = bookIdsByVocab.get(vocab.id);
-      if (!ids) return false;
+      // No source link (cloud/imported words): included only when all sources
+      // are selected, never silently hidden in the default "All" scope.
+      if (!ids || ids.size === 0) return allBooksSelected;
       for (const bookId of ids) {
         if (selected.has(bookId)) return true;
       }
       return false;
     });
-  }, [vocabularyList, selectedBookIds, bookIdsByVocab]);
+  }, [vocabularyList, selectedBookIds, bookIdsByVocab, allBooksSelected]);
 
   const toggleBook = useCallback(
     (bookId: string) => {
       setSelectedBookIds((prev) => {
-        // Unchecking from the implicit "all": start from every selectable id.
-        const base = new Set(
-          prev === null ? selectableBooks.map((b) => b.id) : prev,
-        );
+        const base = new Set(prev === null ? selectableBooks.map((b) => b.id) : prev);
         if (base.has(bookId)) base.delete(bookId);
         else base.add(bookId);
-        const next = Array.from(base);
+        // All selectable items checked again -> back to "All" (null), which
+        // also covers words that have no source link.
+        const allChecked =
+          selectableBooks.length > 0 && selectableBooks.every((b) => base.has(b.id));
+        const next = allChecked ? null : Array.from(base);
         saveSelectedBookIds(next);
         return next;
       });
@@ -260,237 +194,131 @@ const TrainingView: React.FC<TrainingViewProps> = ({ vocabularyList, appearances
 
   const setAllBooks = useCallback(
     (selected: boolean) => {
-      const next = selected ? selectableBooks.map((b) => b.id) : [];
+      const next = selected ? null : [];
       setSelectedBookIds(next);
       saveSelectedBookIds(next);
     },
     [selectableBooks],
   );
 
-  const scopeSummary =
-    selectedBookIds === null
-      ? `All (${effectiveVocabulary.length})`
-      : `${selectedBookIds.filter((id) => selectableBooks.some((b) => b.id === id)).length} / ${selectableBooks.length} selected`;
+  const scopeSummary = allBooksSelected
+    ? `All (${effectiveVocabulary.length})`
+    : `${selectedBookIds!.filter((id) => selectableBooks.some((b) => b.id === id)).length} / ${selectableBooks.length} selected`;
 
-  const refreshStates = useCallback(async () => {
-    const rows = await dbService.getAllTrainingStates();
-    const map = new Map(rows.map((s) => [s.vocabularyId, s]));
-    setStates(map);
-    return map;
-  }, []);
+  const startTest = useCallback(() => {
+    const pool = filterByGrade(effectiveVocabulary, gradesRef.current, gradeFilter);
+    // size 0 = every word in the selected grade, always shuffled randomly.
+    setQueue(buildTestQueue(pool, 0));
+    setQueueIndex(0);
+    setRoundResult(null);
+    setPickedChoice(null);
+    setOrderPicked([]);
+    setSpellInput('');
+    setTestWrong([]);
+    setFeedback(null);
+  }, [effectiveVocabulary, gradeFilter]);
 
-  const masteredCount = useMemo(() => {
-    let n = 0;
-    states.forEach((st) => {
-      if (isMasteredState(st)) n++;
-    });
-    return n;
-  }, [states]);
+  // Build a fresh test when the source scope, grade filter or word list changes.
+  // (Grades are read from the ref so new grades earned during a test do not
+  // restart it.)
+  useEffect(() => {
+    const pool = filterByGrade(effectiveVocabulary, gradesRef.current, gradeFilter);
+    setQueue(buildTestQueue(pool, 0));
+    setQueueIndex(0);
+    setRoundResult(null);
+    setPickedChoice(null);
+    setOrderPicked([]);
+    setSpellInput('');
+    setTestWrong([]);
+    setFeedback(null);
+    setLoaded(true);
+  }, [effectiveVocabulary, gradeFilter]);
 
-  const startRound = useCallback(
-    async (nextMode: Mode) => {
-      const map = statesMapRef.current.size > 0 ? statesMapRef.current : await refreshStates();
-      const nextQueue = buildQueue(
-        effectiveVocabulary,
-        Array.from(map.values()),
-        Date.now(),
-        undefined,
-        exampleFor,
-        nextMode,
-      );
-      setQueue(nextQueue);
-      setQueueIndex(0);
-      setRoundResult(null);
-      setRevealed(false);
-    },
-    [effectiveVocabulary, exampleFor, refreshStates],
+  // Live count for the empty-grade message (display only).
+  const gradePoolForRender = useMemo(
+    () => filterByGrade(effectiveVocabulary, grades, gradeFilter),
+    [effectiveVocabulary, grades, gradeFilter],
   );
 
-  const statesMapRef = useRef(states);
-  statesMapRef.current = states;
-
-  const [modeSwitching, setModeSwitching] = useState(false);
-  /** このマウントで保存ラウンドの復元を試したか (モード切替・範囲変更は
-   *  新しいラウンドなので、以降は保存を無視して組み直す)。 */
-  const sessionRestoredRef = useRef(false);
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const map = await refreshStates();
-      if (cancelled) return;
-      if (!sessionRestoredRef.current) {
-        sessionRestoredRef.current = true;
-        const saved = loadTrainingSession();
-        if (saved && saved.mode === mode) {
-          const vocabById = new Map(effectiveVocabulary.map((vocab) => [vocab.id, vocab]));
-          const restoredCards: TrainingCard[] = [];
-          for (const entry of saved.cards) {
-            const vocab = vocabById.get(entry.id);
-            if (!vocab) continue;
-            restoredCards.push({
-              vocab,
-              state: map.get(vocab.id) ?? null,
-              example: entry.example,
-              bonus: entry.bonus,
-              seed: entry.seed,
-            });
-          }
-          // 最後まで答えていない = 途中なので、位置ごと復元する。
-          if (restoredCards.length > 0 && saved.index < restoredCards.length) {
-            requeuedRef.current = new Set(saved.requeued);
-            setQueue(restoredCards);
-            setQueueIndex(saved.index);
-            setRoundResult(saved.round);
-            setLoaded(true);
-            return;
-          }
-          // 単語データがまだ読み込まれていないだけかもしれない → 待つ。
-          if (vocabularyList.length === 0) {
-            sessionRestoredRef.current = false;
-            return;
-          }
-          // 単語が消えた etc. 復元できない保存は捨てて新しく組む。
-          clearTrainingSession();
-        }
-      }
-      const nextQueue = buildQueue(
-        effectiveVocabulary,
-        Array.from(map.values()),
-        Date.now(),
-        undefined,
-        exampleFor,
-        mode,
-      );
-      setQueue(nextQueue);
-      setQueueIndex(0);
-      setRoundResult(null);
-      setLoaded(true);
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // Re-building per mode switches and list updates.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveVocabulary, exampleFor, mode]);
-
-  // ラウンドが進むたびに現在位置を保存 (タブ移動・アプリ再起動で続きから)。
-  // ラウンドを最後まで答えたら (queue が空) 保存を消して次のラウンドへ。
-  useEffect(() => {
-    if (!loaded || vocabularyList.length === 0) return;
-    if (queue.length === 0) {
-      clearTrainingSession();
-      return;
-    }
-    saveTrainingSession({
-      v: 1,
-      mode,
-      cards: queue.map((entry) => ({
-        id: entry.vocab.id,
-        example: entry.example,
-        bonus: entry.bonus,
-        seed: entry.seed,
-      })),
-      index: queueIndex,
-      requeued: Array.from(requeuedRef.current),
-      round: roundResult,
-    });
-  }, [loaded, vocabularyList.length, mode, queue, queueIndex, roundResult]);
+  const distinctMeanings = useMemo(
+    () => countDistinctMeanings(effectiveVocabulary),
+    [effectiveVocabulary],
+  );
+  const testAvailable = distinctMeanings >= 2;
 
   const card = queue[queueIndex] ?? null;
-  const isDiscontinuous = card
-    ? card.vocab.type === 'discontinuous' ||
-      (card.vocab.displayExpression?.includes('...') ?? false) ||
-      card.vocab.term.includes('...')
-    : false;
 
-  // ヒント(日本語訳)は、カードが切り替わったら必ず閉じる。
-  // (queueIndex も含めて key に: 同じ単語のリトライが後ろに来たときも
-  //  開きっぱなしを防ぐため)
-  useEffect(() => {
-    setRevealed(false);
-  }, [queueIndex, card?.vocab.id]);
+  // Question for the current card, built from the word's grade (read once via
+  // ref so a grade change during feedback never swaps the question).
+  // Deterministic per card (seed) so it never reshuffles on screen.
+  const { testQuestion, cardGrade } = useMemo<{
+    testQuestion: TestQuestion | null;
+    cardGrade: VocabularyGrade | undefined;
+  }>(() => {
+    if (!card) return { testQuestion: null, cardGrade: undefined };
+    let seed = (card.seed || 0.5) * 1e9;
+    const rng = () => {
+      seed = (seed * 9301 + 49297) % 233280;
+      return seed / 233280;
+    };
+    const grade = gradeOf(gradesRef.current, card.vocab.id);
+    return {
+      testQuestion: buildTestQuestion(card.vocab, grade, effectiveVocabulary, appearances, rng),
+      cardGrade: grade,
+    };
+  }, [card, effectiveVocabulary, appearances]);
 
-  const handleAnswer = useCallback(
-    async (result: TrainingResult) => {
+  const testChoices: TestChoice[] =
+    testQuestion?.kind === 'choice' || testQuestion?.kind === 'fill' ? testQuestion.choices : [];
+
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
+  const feedbackTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
+  }, []);
+
+  const submitAnswer = useCallback(
+    async (correct: boolean, pickedVocabularyId?: string) => {
       if (!card || feedback) return;
-      const vocab = card.vocab;
+      const format = testQuestion?.kind ?? 'choice';
+      const result: TrainingResult = correct ? 'remembered' : 'forgotten';
       const now = Date.now();
-
-      setRoundResult((r) => ({
-        remembered: (r?.remembered || 0) + (result === 'remembered' ? 1 : 0),
-        forgotten: (r?.forgotten || 0) + (result === 'forgotten' ? 1 : 0),
-      }));
-
-      // Forgot cards re-enter the round once (end of queue) in BOTH modes.
-      setQueue((q) => {
-        if (result !== 'forgotten') return q;
-        if (requeuedRef.current.has(vocab.id)) return q;
-        requeuedRef.current.add(vocab.id);
-        const retry: TrainingCard = {
-          ...card,
-          example: pickExample(vocab, appearances),
-          seed: Math.random(),
-        };
-        return [...q, retry];
-      });
-
-      if (mode === 'mastered') {
-        // Master Mode: no schedule, no log — EXCEPT the mistake rule
-        // (Forgotten demotes the word back to the regular pool) and the
-        // "practised today" stamp (a correct answer rests until tomorrow).
-        setFeedback({ result });
-        if (result === 'forgotten') {
-          const demoted = demoteMasteredState(vocab.id, statesMapRef.current.get(vocab.id) ?? null, Date.now());
-          if (demoted) {
-            await dbService.saveTrainingState(demoted);
-            setStates((prev) => {
-              const next = new Map(prev);
-              next.set(vocab.id, demoted);
-              return next;
-            });
-            onTrainingDataChanged?.();
-          }
-        } else {
-          const rested = markMasteredPracticed(statesMapRef.current.get(vocab.id) ?? null, Date.now());
-          if (rested) {
-            await dbService.saveTrainingState(rested);
-            setStates((prev) => {
-              const next = new Map(prev);
-              next.set(vocab.id, rested);
-              return next;
-            });
-          }
-        }
-        const advance = () => {
-          setFeedback(null);
-          setQueueIndex((idx) => {
-            const nextIdx = idx + 1;
-            if (nextIdx >= queueRef.current.length) {
-              setQueue([]); // round complete -> summary
-              return 0;
-            }
-            return nextIdx;
-          });
-        };
-        feedbackTimerRef.current = window.setTimeout(advance, FEEDBACK_MS);
-        return;
-      }
-
-      // Regular mode: persist state + log atomically.
-      const existing = statesMapRef.current.get(vocab.id) || null;
-      const { state, log } = applyAnswerToState(vocab.id, existing, result, now);
-      await dbService.applyTrainingAnswer(state, log);
-      onTrainingDataChanged?.();
-
-      setStates((prev) => {
-        const next = new Map(prev);
-        next.set(vocab.id, state);
-        return next;
-      });
       setFeedback({ result });
-
+      setRoundResult((r) => ({
+        remembered: (r?.remembered || 0) + (correct ? 1 : 0),
+        forgotten: (r?.forgotten || 0) + (correct ? 0 : 1),
+      }));
+      if (!correct) {
+        setTestWrong((prev) => [
+          ...prev,
+          {
+            term: card.vocab.displayExpression || card.vocab.term,
+            meaning: getPrimaryMeaning(card.vocab).trim(),
+          },
+        ]);
+      }
+      const log: TrainingLog = {
+        id: `tr_${now}_${card.vocab.id}_${Math.random().toString(36).substring(2, 8)}`,
+        vocabularyId: card.vocab.id,
+        result,
+        reviewedAt: now,
+        mode: 'test',
+        format,
+        ...(pickedVocabularyId ? { pickedVocabularyId } : {}),
+      };
+      try {
+        // Test answers are recorded only: state, streak and schedule stay as they are.
+        await dbService.saveTrainingLog(log);
+        onTrainingDataChanged?.();
+      } catch (err) {
+        console.error('Failed to save test answer:', err);
+      }
       const advance = () => {
         setFeedback(null);
+        setPickedChoice(null);
+        setOrderPicked([]);
+        setSpellInput('');
         setQueueIndex((idx) => {
           const nextIdx = idx + 1;
           if (nextIdx >= queueRef.current.length) {
@@ -500,50 +328,83 @@ const TrainingView: React.FC<TrainingViewProps> = ({ vocabularyList, appearances
           return nextIdx;
         });
       };
-      feedbackTimerRef.current = window.setTimeout(advance, FEEDBACK_MS);
+      feedbackTimerRef.current = window.setTimeout(advance, TEST_FEEDBACK_MS);
     },
-    [card, feedback, appearances, mode, onTrainingDataChanged],
+    [card, feedback, testQuestion, onTrainingDataChanged],
   );
 
-  const requeuedRef = useRef<Set<string>>(new Set());
-  const queueRef = useRef(queue);
-  queueRef.current = queue;
-  const feedbackTimerRef = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
-  }, []);
+  const handleTestChoice = useCallback(
+    (choice: TestChoice) => {
+      if (pickedChoice) return;
+      setPickedChoice(choice);
+      void submitAnswer(choice.correct, choice.vocabularyId);
+    },
+    [pickedChoice, submitAnswer],
+  );
 
+  const submitOrder = useCallback(() => {
+    if (testQuestion?.kind !== 'order' || feedback) return;
+    if (orderPicked.length !== testQuestion.tokens.length) return;
+    const picked = orderPicked.map((i) => testQuestion.tokens[i]);
+    const correct = picked.every((token, i) => token === testQuestion.answer[i]);
+    void submitAnswer(correct);
+  }, [testQuestion, feedback, orderPicked, submitAnswer]);
 
+  const submitSpell = useCallback(() => {
+    if (testQuestion?.kind !== 'spell' || feedback) return;
+    void submitAnswer(isSpellCorrect(spellInput, testQuestion.answer));
+  }, [testQuestion, feedback, spellInput, submitAnswer]);
 
-  useEffect(() => {
-    if (queueIndex === 0) requeuedRef.current = new Set();
-  }, [queueIndex, queue]);
-
-  // Keyboard: → Remembered, ← Forgot; Space toggles the meaning.
+  // Keyboard: 1-4 picks a choice.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'm' || e.key === 'r') {
-        setMode((m) => (m === 'regular' ? 'mastered' : 'regular'));
-        return;
-      }
-      if (!card) return;
-      if (e.key === 'ArrowRight' || e.key === '1') {
+      if (!card || testChoices.length === 0) return;
+      const idx = Number(e.key) - 1;
+      if (Number.isInteger(idx) && idx >= 0 && idx < testChoices.length) {
         e.preventDefault();
-        handleAnswer('remembered');
-      } else if (e.key === 'ArrowLeft' || e.key === '2') {
-        e.preventDefault();
-        handleAnswer('forgotten');
-      } else if (e.key === ' ') {
-        e.preventDefault();
-        setRevealed((v) => !v);
+        handleTestChoice(testChoices[idx]);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleAnswer, card]);
+  }, [card, testChoices, handleTestChoice]);
 
   const totalCards = queue.length;
   const position = Math.min(queueIndex + 1, totalCards || 0);
+
+  const gradeOptions: Array<{ value: GradeFilter; label: string }> = [
+    { value: 'all', label: 'All' },
+    { value: 'A', label: 'A' },
+    { value: 'B', label: 'B' },
+    { value: 'C', label: 'C' },
+    { value: 'D', label: 'D' },
+    { value: 'E', label: 'E' },
+  ];
+  const gradePanel = (
+    <div className="flex items-center gap-1 flex-wrap text-[11px] font-mono text-stone-400">
+      <span>Grade</span>
+      {gradeOptions.map((opt) => {
+        const active = gradeFilter === opt.value;
+        const gradeKey = opt.value !== 'all' ? opt.value : null;
+        const activeClass =
+          active && gradeKey
+            ? `${GRADE_STYLES[gradeKey].badge} font-semibold`
+            : active
+              ? 'bg-amber-500 text-white border-amber-500 font-semibold'
+              : 'border-stone-200 dark:border-stone-800 hover:bg-stone-100 dark:hover:bg-stone-800';
+        return (
+          <button
+            key={opt.value}
+            onClick={() => setGradeFilter(opt.value)}
+            className={`px-2 py-0.5 rounded-md border transition-colors ${activeClass}`}
+            title="Changing this restarts the test"
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   // --- 出題データチェックボックス (ライブラリの保存データを選択) ---------
   const scopePanel = selectableBooks.length > 0 ? (
@@ -551,7 +412,7 @@ const TrainingView: React.FC<TrainingViewProps> = ({ vocabularyList, appearances
       <button
         onClick={() => setScopeOpen((v) => !v)}
         className="w-full flex items-center gap-2 px-3 py-2 text-xs font-mono text-stone-500 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
-        title="Choose which saved texts to practise"
+        title="Choose which saved texts to test"
       >
         <BookOpen className="w-3.5 h-3.5" />
         <span>Sources</span>
@@ -563,12 +424,12 @@ const TrainingView: React.FC<TrainingViewProps> = ({ vocabularyList, appearances
       {scopeOpen && (
         <div className="px-3 pb-3 pt-2 border-t border-stone-100 dark:border-stone-800">
           <p className="text-[10px] font-mono text-stone-400 mb-2">
-            Only expressions from the checked sources appear in Training.
+            Only expressions from the checked sources appear in the test.
           </p>
           <div className="space-y-0.5">
             {selectableBooks.map((book) => {
               // null = 全選択 (既定)。
-              const checked = selectedBookIds === null || selectedBookIds.includes(book.id);
+              const checked = allBooksSelected || selectedBookIds === null || selectedBookIds.includes(book.id);
               return (
                 <label
                   key={book.id}
@@ -631,8 +492,6 @@ const TrainingView: React.FC<TrainingViewProps> = ({ vocabularyList, appearances
     );
   }
 
-  // 出題スコープに1つもデータが入っていない (チェックを全解除した、
-  // 選んだ保存データに単語が無い等) — チェックボックスをその場で開ける。
   if (scopeEmpty) {
     return (
       <div className="max-w-2xl mx-auto px-4 py-16 text-center">
@@ -652,196 +511,316 @@ const TrainingView: React.FC<TrainingViewProps> = ({ vocabularyList, appearances
     );
   }
 
-  if (mode === 'mastered' && masteredCount === 0) {
+  if (!testAvailable) {
     return (
       <div className="max-w-2xl mx-auto px-4 py-16 text-center">
-        <div className="text-5xl mb-4">⭐</div>
-        <h2 className="text-xl font-serif font-bold mb-2">No mastered words yet</h2>
+        <div className="text-5xl mb-4">📝</div>
+        <h2 className="text-xl font-serif font-bold mb-2">Not enough words for a test</h2>
         <p className="text-sm text-stone-500 dark:text-stone-400">
-          Get 3 Remembered answers in a row (across different days) in the regular
-          Training, and mastered words will appear here.
+          A 4-choice test needs at least 2 saved words with different meanings.
+          Add more words first, or check more sources below.
         </p>
-        <button
-          onClick={() => setMode('regular')}
-          className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-medium text-sm transition-colors shadow-sm"
-        >
-          <Play className="w-4 h-4" />
-          Go to regular Training
-        </button>
+        {scopePanel && (
+          <div className="max-w-md mx-auto text-left mt-8">{scopePanel}</div>
+        )}
       </div>
     );
   }
 
   if (!card) {
+    const answered = (roundResult?.remembered || 0) + (roundResult?.forgotten || 0);
+    const remembered = roundResult?.remembered || 0;
+    const pct = answered > 0 ? Math.round((remembered / answered) * 100) : 0;
+    if (answered === 0 && gradeFilter !== 'all' && gradePoolForRender.length === 0) {
+      const gradeLabel = gradeFilter;
+      return (
+        <div className="max-w-2xl mx-auto px-4 py-12 text-center">
+          <div className="text-5xl mb-4">🏷️</div>
+          <h2 className="text-xl font-serif font-bold mb-2">
+            No words with grade {gradeLabel}
+          </h2>
+          <p className="text-sm text-stone-500 dark:text-stone-400">
+            Choose another grade, or test all words.
+          </p>
+          <div className="max-w-md mx-auto mt-5 flex justify-center">{gradePanel}</div>
+          {scopePanel && (
+            <div className="max-w-md mx-auto text-left mt-6">{scopePanel}</div>
+          )}
+        </div>
+      );
+    }
     return (
       <div className="max-w-2xl mx-auto px-4 py-12 text-center">
-        <div className="text-5xl mb-4">{roundResult ? '🎉' : mode === 'mastered' ? '⭐' : '☕'}</div>
+        <div className="text-5xl mb-4">📝</div>
         <h2 className="text-xl font-serif font-bold mb-1">
-          {roundResult ? 'Round complete!' : mode === 'mastered' ? 'Nothing to practise right now' : 'No cards scheduled today'}
+          {answered > 0 ? 'Test complete!' : 'No questions right now'}
         </h2>
-        {roundResult && (
+        {answered > 0 && (
           <p className="text-sm text-stone-500 dark:text-stone-400 mb-2">
-            Remembered {roundResult.remembered} · Forgot {roundResult.forgotten}
+            {remembered} / {answered} correct ({pct}%)
           </p>
         )}
-        {!roundResult && (
-          <p className="text-sm text-stone-500 dark:text-stone-400">
-            {mode === 'mastered'
-              ? 'Words you answered correctly today rest until tomorrow.'
-              : 'Wait for the next review date, or run an extra round for continuous practice.'}
-          </p>
+        {answered > 0 && testWrong.length === 0 && (
+          <p className="text-sm text-emerald-600 dark:text-emerald-400">All correct!</p>
+        )}
+        {testWrong.length > 0 && (
+          <div className="mt-5 mx-auto max-w-md text-left rounded-xl border border-stone-200 dark:border-stone-800 bg-white/80 dark:bg-stone-900/80 p-4">
+            <div className="text-[11px] uppercase tracking-wide font-mono text-stone-400 mb-2">
+              Review these
+            </div>
+            <ul className="space-y-2">
+              {testWrong.map((item, i) => (
+                <li key={`${item.term}_${i}`} className="text-sm leading-relaxed">
+                  <span className="font-semibold text-stone-800 dark:text-stone-100">{item.term}</span>
+                  <span className="text-stone-400"> — </span>
+                  <span className="text-stone-600 dark:text-stone-300 whitespace-pre-wrap">{item.meaning}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         <button
-          onClick={() => startRound(mode)}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-medium text-sm transition-colors shadow-sm"
+          onClick={startTest}
+          className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-medium text-sm transition-colors shadow-sm"
         >
-          {roundResult ? <RefreshCcw className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-          {roundResult ? 'Another round' : mode === 'mastered' ? 'Practise mastered words' : 'Start extra review'}
+          {answered > 0 ? <RefreshCcw className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+          {answered > 0 ? 'Another test' : 'Start test'}
         </button>
+        <div className="max-w-md mx-auto mt-6 flex justify-center">{gradePanel}</div>
         {scopePanel && (
-          <div className="max-w-md mx-auto text-left mt-8">
-            <p className="text-[11px] font-mono text-stone-400 mb-1.5">
-              Checking other sources continues the round with them. If you answered every expression in the current sources, re-checking a different set also works.
-            </p>
-            {scopePanel}
-          </div>
+          <div className="max-w-md mx-auto text-left mt-6">{scopePanel}</div>
         )}
       </div>
     );
   }
 
   const displayTitle = card.vocab.displayExpression || card.vocab.term;
-  const cardMastered = isMasteredState(statesMapRef.current.get(card.vocab.id));
-
-  // Answer rate for THIS word (regular Training answers only). A word that
-  // has never been answered shows 0% on both buttons.
-  const cardState = states.get(card.vocab.id);
-  const rememberedAnswers = cardState?.rememberedCount ?? 0;
-  const forgottenAnswers = cardState?.forgottenCount ?? 0;
-  const totalAnswers = rememberedAnswers + forgottenAnswers;
-  const rememberedPct = totalAnswers > 0 ? Math.round((rememberedAnswers / totalAnswers) * 100) : 0;
-  const forgottenPct = totalAnswers > 0 ? Math.round((forgottenAnswers / totalAnswers) * 100) : 0;
+  const cardSurfaceClass = cardGrade
+    ? `${GRADE_STYLES[cardGrade].vocabCard} text-white`
+    : 'border-stone-200/80 dark:border-stone-800 bg-white/80 dark:bg-stone-900/80';
+  const questionLabel =
+    testQuestion?.kind === 'fill'
+      ? 'Test · Fill the blank'
+      : testQuestion?.kind === 'order'
+        ? 'Test · Put the words in order'
+        : testQuestion?.kind === 'spell'
+          ? cardGrade === 'B'
+            ? 'Test · Spell the word (hint)'
+            : 'Test · Spell the word'
+          : 'Test · Choose the meaning';
+  const orderedTokens =
+    testQuestion?.kind === 'order' ? orderPicked.map((i) => testQuestion.tokens[i]) : [];
+  const remainingTokenIndices =
+    testQuestion?.kind === 'order'
+      ? testQuestion.tokens.map((_, i) => i).filter((i) => !orderPicked.includes(i))
+      : [];
+  const titleClass = cardGrade ? 'text-white' : 'text-amber-600 dark:text-yellow-400';
+  const bodyClass = cardGrade ? 'text-white' : 'text-stone-800 dark:text-stone-100';
 
   return (
     <div className="max-w-2xl mx-auto px-4 sm:px-6 py-6 select-none">
       {/* Session header: progress */}
       <div className="flex items-center justify-between gap-3 mb-4">
-        <div className="text-xs font-mono text-stone-400">
-          {position} / {totalCards || position}
+        <div className="flex items-center gap-2 text-xs font-mono text-stone-400">
+          <Target className="w-3.5 h-3.5" />
+          <span>
+            {position} / {totalCards || position}
+          </span>
         </div>
       </div>
 
-      {/* Mode switcher */}
-      <div
-        className={`flex rounded-lg border border-stone-200 dark:border-stone-800 overflow-hidden text-xs font-mono ${modeSwitching ? 'opacity-60' : ''}`}
-        role="group"
-        aria-label="Training mode"
-        onMouseDown={() => setModeSwitching(true)}
-        onMouseUp={() => setModeSwitching(false)}
-      >
-        <button
-          onClick={() => setMode('regular')}
-          className={`flex-1 px-3 py-1.5 transition-colors ${
-            mode === 'regular'
-              ? 'bg-amber-500 text-white font-semibold'
-              : 'text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800'
-          }`}
-        >
-          Regular
-        </button>
-        <button
-          onClick={() => setMode('mastered')}
-          className={`flex-1 px-3 py-1.5 transition-colors flex items-center justify-center gap-1 ${
-            mode === 'mastered'
-              ? 'bg-amber-500 text-white font-semibold'
-              : 'text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800'
-          }`}
-          title={`${masteredCount} mastered words`}
-        >
-          <Star className="w-3 h-3" />
-          Mastered
-        </button>
-      </div>
+      {/* ランク別テスト (A〜E / 未評価) */}
+      <div className="mt-2">{gradePanel}</div>
 
       {/* 出題データ選択 (ライブラリの保存データチェックボックス) */}
       {scopePanel && <div className="mt-2">{scopePanel}</div>}
 
-
-      {/* Card */}
-      <div className="mt-4 rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white/80 dark:bg-stone-900/80 shadow-sm p-6 sm:p-8">
-        {card.bonus && mode === 'regular' && (
-          <div className="text-[11px] uppercase tracking-wide font-mono text-stone-400 mb-4">
-            Extra review
+      {/* Question card */}
+      <div className="mt-4">
+        <div className={`rounded-2xl border shadow-sm p-6 sm:p-8 ${cardSurfaceClass}`}>
+          <div
+            className={`text-[11px] uppercase tracking-wide font-mono mb-4 ${
+              cardGrade ? 'text-white/75' : 'text-stone-400'
+            }`}
+          >
+            {questionLabel}
           </div>
-        )}
-
-        <div
-          onClick={() => setRevealed((v) => !v)}
-          className="cursor-pointer"
-          role="button"
-          aria-label="Reveal meaning"
-        >
-          {card.example ? (
-            <div>
-              <HighlightedSentence
-                sentence={card.example.text}
-                term={displayTitle}
-                isDiscontinuous={isDiscontinuous}
-                className="text-xl sm:text-2xl leading-relaxed text-stone-700 dark:text-stone-300"
-              />
-              {card.example.bookTitle && (
-                <div className="text-[11px] text-stone-400 mt-2 font-mono">
-                  — {card.example.bookTitle}
-                </div>
+          {testQuestion?.kind === 'fill' ? (
+            <>
+              <div className={`text-sm sm:text-base font-medium break-words whitespace-pre-wrap ${titleClass}`}>
+                {testQuestion.meaning}
+              </div>
+              <p className={`mt-2 text-lg sm:text-xl leading-relaxed font-serif break-words ${bodyClass}`}>
+                {testQuestion.before}
+                {feedback ? (
+                  <span className="font-bold underline decoration-2">{testQuestion.answer}</span>
+                ) : (
+                  <span className="inline-block min-w-[4rem] border-b-2 border-current align-baseline mx-1">&nbsp;</span>
+                )}
+                {testQuestion.after}
+              </p>
+            </>
+          ) : testQuestion?.kind === 'spell' ? (
+            <>
+              <div className={`text-sm sm:text-base font-medium break-words whitespace-pre-wrap ${titleClass}`}>
+                {testQuestion.meaning}
+              </div>
+              {testQuestion.before !== undefined && testQuestion.after !== undefined && (
+                <p className={`mt-2 text-lg sm:text-xl leading-relaxed font-serif break-words ${bodyClass}`}>
+                  {testQuestion.before}
+                  {feedback ? (
+                    <span className="font-bold underline decoration-2">{testQuestion.answer}</span>
+                  ) : (
+                    <span className="font-bold">＿＿＿</span>
+                  )}
+                  {testQuestion.after}
+                </p>
               )}
+            </>
+          ) : testQuestion?.kind === 'order' ? (
+            <div className={`text-sm sm:text-base font-medium break-words whitespace-pre-wrap ${titleClass}`}>
+              {testQuestion.meaning}
             </div>
           ) : (
-            <h2 className="text-3xl sm:text-4xl font-serif font-bold text-amber-600 dark:text-yellow-400 font-mono break-words">
+            <h2 className={`text-xl sm:text-2xl font-serif font-bold font-mono break-words ${titleClass}`}>
               {displayTitle}
             </h2>
           )}
-
-          {cardMastered && (
-            <div className="inline-flex items-center gap-1 mt-3 px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[10px] font-mono uppercase tracking-wide">
-              <Star className="w-3 h-3 fill-amber-400 stroke-amber-500" />
-              Mastered
+          {testQuestion?.kind === 'spell' && testQuestion.hint && (
+            <div className={`mt-3 font-mono text-base sm:text-lg tracking-widest ${cardGrade ? 'text-white/85' : 'text-stone-500'}`}>
+              {testQuestion.hint}
             </div>
           )}
+        </div>
 
-          {revealed && (
-            <div className="mt-5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-800/60 px-4 py-3">
-              <div className="text-[10px] uppercase tracking-wide font-mono text-stone-400 mb-1">
-                Meaning
-              </div>
-              <p className="text-base text-stone-800 dark:text-stone-100 leading-relaxed whitespace-pre-wrap">
-                <HighlightedText text={card.vocab.meaning} />
+        {testChoices.length > 0 && (
+          <div className="mt-4 grid grid-cols-1 gap-2.5">
+            {testChoices.map((choice, index) => {
+              const isPicked = pickedChoice === choice;
+              const isCorrectChoice = choice.correct;
+              const showState = !!feedback;
+              let stateClass =
+                'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800';
+              if (showState && isCorrectChoice) {
+                stateClass = 'border-emerald-500 bg-emerald-600/10 text-emerald-700 dark:text-emerald-300';
+              } else if (showState && isPicked && !isCorrectChoice) {
+                stateClass = 'border-rose-400 bg-rose-500/10 text-rose-700 dark:text-rose-300';
+              } else if (showState) {
+                stateClass = 'border-stone-200 dark:border-stone-800 text-stone-400 dark:text-stone-500';
+              }
+              return (
+                <button
+                  key={`${choice.vocabularyId ?? 'correct'}_${index}`}
+                  onClick={() => handleTestChoice(choice)}
+                  disabled={!!feedback}
+                  className={`flex items-start gap-3 w-full text-left px-4 py-3 rounded-xl border transition-colors ${stateClass}`}
+                >
+                  <span className="text-xs font-mono text-stone-400 mt-0.5 shrink-0">{index + 1}</span>
+                  <span className="text-sm leading-relaxed whitespace-pre-wrap min-w-0">
+                    <HighlightedText text={choice.meaning} />
+                  </span>
+                  {showState && isCorrectChoice && (
+                    <Check className="w-4 h-4 ml-auto shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  )}
+                  {showState && isPicked && !isCorrectChoice && (
+                    <X className="w-4 h-4 ml-auto shrink-0 text-rose-500" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {testQuestion?.kind === 'order' && (
+          <div className="mt-4">
+            <div className="min-h-[3.5rem] flex flex-wrap items-center gap-2 p-3 rounded-xl border border-dashed border-stone-300 dark:border-stone-700 bg-stone-50/60 dark:bg-stone-900/40">
+              {orderedTokens.length === 0 && (
+                <span className="text-xs font-mono text-stone-400">
+                  Tap the words in the correct order
+                </span>
+              )}
+              {orderedTokens.map((token, pos) => (
+                <button
+                  key={`picked_${pos}_${token}`}
+                  type="button"
+                  disabled={!!feedback}
+                  onClick={() => setOrderPicked((prev) => prev.filter((_, i) => i !== pos))}
+                  className="px-3 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-sm text-stone-800 dark:text-stone-100 disabled:opacity-60"
+                >
+                  {token}
+                </button>
+              ))}
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {remainingTokenIndices.map((tokenIdx) => (
+                <button
+                  key={`tile_${tokenIdx}`}
+                  type="button"
+                  disabled={!!feedback}
+                  onClick={() => setOrderPicked((prev) => [...prev, tokenIdx])}
+                  className="px-3 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-sm text-stone-800 dark:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-700 disabled:opacity-60"
+                >
+                  {testQuestion.tokens[tokenIdx]}
+                </button>
+              ))}
+            </div>
+            <div className="mt-3 flex items-center justify-between gap-3">
+              <span className="text-xs font-mono text-stone-400">
+                {orderPicked.length} / {testQuestion.tokens.length}
+              </span>
+              <button
+                type="button"
+                onClick={submitOrder}
+                disabled={!!feedback || orderPicked.length !== testQuestion.tokens.length}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-sm font-medium transition-colors"
+              >
+                Check
+              </button>
+            </div>
+            {feedback && feedback.result === 'forgotten' && (
+              <p className="mt-2 text-sm text-stone-600 dark:text-stone-300">
+                Correct: <span className="font-semibold">{testQuestion.answer.join(' ')}</span>
               </p>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
-        <div className="mt-8 grid grid-cols-2 gap-3">
-          <button
-            onClick={() => handleAnswer('forgotten')}
-            disabled={!!feedback}
-            className="flex flex-col items-center gap-1 py-4 rounded-xl border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 active:scale-95 transition-all"
+        {testQuestion?.kind === 'spell' && (
+          <form
+            className="mt-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitSpell();
+            }}
           >
-            <span className="text-sm font-semibold">Forgot</span>
-            <span className="rounded-full bg-stone-200/80 px-2 py-0.5 text-xs font-semibold font-mono tabular-nums text-stone-700 dark:bg-stone-700 dark:text-stone-100">
-              {forgottenPct}%
-            </span>
-          </button>
-          <button
-            onClick={() => handleAnswer('remembered')}
-            disabled={!!feedback}
-            className="flex flex-col items-center gap-1 py-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white active:scale-95 transition-all shadow-sm"
-          >
-            <span className="text-sm font-semibold">Remembered</span>
-            <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs font-semibold font-mono tabular-nums text-white">
-              {rememberedPct}%
-            </span>
-          </button>
-        </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={spellInput}
+                onChange={(e) => setSpellInput(e.target.value)}
+                disabled={!!feedback}
+                autoFocus
+                autoComplete="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                placeholder="Type the word..."
+                className="flex-1 min-w-0 px-4 py-3 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:opacity-60"
+              />
+              <button
+                type="submit"
+                disabled={!!feedback || !spellInput.trim()}
+                className="px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-sm font-medium transition-colors"
+              >
+                Check
+              </button>
+            </div>
+            {feedback && feedback.result === 'forgotten' && (
+              <p className="mt-2 text-sm text-stone-600 dark:text-stone-300">
+                Correct: <span className="font-semibold">{testQuestion.answer}</span>
+              </p>
+            )}
+          </form>
+        )}
       </div>
 
       {/* Result flash */}
@@ -860,11 +839,10 @@ const TrainingView: React.FC<TrainingViewProps> = ({ vocabularyList, appearances
             <X className="w-4 h-4 shrink-0" />
           )}
           <span className="font-semibold">
-            {feedback.result === 'remembered' ? 'Remembered!' : 'Forgot it'}
+            {feedback.result === 'remembered' ? 'Correct!' : 'Wrong'}
           </span>
         </div>
       )}
-
     </div>
   );
 };

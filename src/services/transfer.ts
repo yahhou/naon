@@ -602,12 +602,22 @@ export function sanitizeTrainingLog(raw: unknown): TrainingLog | null {
   if (r.result !== 'remembered' && r.result !== 'forgotten') return null;
   const reviewedAt = asFiniteNumber(r.reviewedAt, 0);
   if (reviewedAt <= 0) return null;
-  return {
+  const log: TrainingLog = {
     id: r.id.trim(),
     vocabularyId: r.vocabularyId.trim(),
     result: r.result as TrainingLog['result'],
     reviewedAt,
   };
+  if (r.mode === 'regular' || r.mode === 'mastered' || r.mode === 'test') {
+    log.mode = r.mode;
+  }
+  if (r.format === 'choice' || r.format === 'fill' || r.format === 'order' || r.format === 'spell') {
+    log.format = r.format;
+  }
+  if (isNonEmptyString(r.pickedVocabularyId)) {
+    log.pickedVocabularyId = r.pickedVocabularyId.trim();
+  }
+  return log;
 }
 
 /**

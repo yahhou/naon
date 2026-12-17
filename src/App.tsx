@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Book, Sentence, Vocabulary, Appearance, ReadingSettings, VocabularyStatus, TrainingState } from './types';
-import { isMasteredState } from './services/training';
+import { Book, Sentence, Vocabulary, Appearance, ReadingSettings, VocabularyStatus } from './types';
+import { VocabularyGrade, computeVocabularyGrades } from './services/training';
 import { dbService, DEFAULT_SETTINGS } from './services/db';
 import { queueCloudVocabularyDelete, queueVocabularySync, startAutomaticVocabularySync } from './services/cloudSync';
 import { refreshWordReminders, startReminderTapFollowUp } from './services/wordReminders';
@@ -23,23 +23,17 @@ export default function App() {
   const [activeSentences, setActiveSentences] = useState<Sentence[]>([]);
   const [vocabularyList, setVocabularyList] = useState<Vocabulary[]>([]);
   const [appearances, setAppearances] = useState<Appearance[]>([]);
-  // Training states (per-vocabulary streaks) power the STAR markers in the
-  // Vocabulary list. Refreshed at boot/import and after every answer.
-  const [trainingStates, setTrainingStates] = useState<Map<string, TrainingState>>(new Map());
+  // Test grades (A-E) per vocabulary id, derived from correct test answers.
+  // Shown as a badge in the Vocabulary list; refreshed after test answers.
+  const [vocabularyGrades, setVocabularyGrades] = useState<Map<string, VocabularyGrade>>(new Map());
   const [settings, setSettings] = useState<ReadingSettings>(DEFAULT_SETTINGS);
   const [isLoading, setIsLoading] = useState(true);
 
-  const masteredVocabIds = useMemo(() => {
-    const ids = new Set<string>();
-    trainingStates.forEach((st) => {
-      if (isMasteredState(st)) ids.add(st.vocabularyId);
-    });
-    return ids;
-  }, [trainingStates]);
-
   const refreshTrainingStates = useCallback(async () => {
-    const rows = await dbService.getAllTrainingStates();
-    setTrainingStates(new Map(rows.map((r) => [r.vocabularyId, r])));
+    const logs = await dbService.getAllTrainingLogs();
+    const grades = new Map<string, VocabularyGrade>();
+    computeVocabularyGrades(logs).forEach((info, id) => grades.set(id, info.grade));
+    setVocabularyGrades(grades);
   }, []);
 
   // Slide-in transition for tab switches (swipe or navbar tap): the
@@ -251,11 +245,20 @@ export default function App() {
     refreshAllData();
   }, []);
 
-  useEffect(() => startAutomaticVocabularySync(async () => {
+  const refreshAfterCloudSync = useCallback(async () => {
     const words = await dbService.getAllVocabulary();
     setVocabularyList(words);
     await refreshWordReminders(words);
-  }), []);
+    await refreshTrainingStates();
+  }, [refreshTrainingStates]);
+
+  useEffect(() => startAutomaticVocabularySync(refreshAfterCloudSync), [refreshAfterCloudSync]);
+
+  // Saving a test answer also queues a cloud sync so ranks reach other devices.
+  const handleTrainingDataChanged = useCallback(async () => {
+    await refreshTrainingStates();
+    queueVocabularySync(refreshAfterCloudSync);
+  }, [refreshTrainingStates, refreshAfterCloudSync]);
 
   // Tapping a word reminder jumps to the Vocabulary tab with that expression
   // typed into the search box, so the matching entries are listed. Acknowledging
@@ -602,7 +605,7 @@ export default function App() {
           <VocabularyView
             vocabularyList={vocabularyList}
             settings={settings}
-            masteredIds={masteredVocabIds}
+            grades={vocabularyGrades}
             searchRequest={vocabSearchRequest}
             books={books}
             onEditVocab={handleEditVocabFromList}
@@ -618,7 +621,8 @@ export default function App() {
             vocabularyList={vocabularyList}
             appearances={appearances}
             books={books}
-            onTrainingDataChanged={refreshTrainingStates}
+            grades={vocabularyGrades}
+            onTrainingDataChanged={handleTrainingDataChanged}
           />
         )}
 
