@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Book, Sentence, Vocabulary, Appearance, ReadingSettings, VocabularyStatus, TrainingLog } from './types';
 import { VocabularyGrade, computeVocabularyGrades } from './services/training';
 import { dbService, DEFAULT_SETTINGS } from './services/db';
-import { queueCloudVocabularyDelete, queueVocabularySync, startAutomaticVocabularySync, uploadTrainingLog } from './services/cloudSync';
+import { queueCloudVocabularyDelete, queueVocabularyUpload, startAutomaticVocabularySync, uploadTrainingLog } from './services/cloudSync';
 import { refreshWordReminders, startReminderTapFollowUp } from './services/wordReminders';
 import { Navbar } from './components/Navbar';
 import { LibraryView } from './components/LibraryView';
@@ -388,7 +388,7 @@ export default function App() {
       queueCloudVocabularyDelete(previous.normalizedTerm);
     }
     await dbService.saveVocabulary(vocab);
-    queueVocabularySync();
+    queueVocabularyUpload(vocab);
     void refreshWordReminders(await dbService.getAllVocabulary());
 
     // Source context: the active reading book.
@@ -419,7 +419,6 @@ export default function App() {
     const removed = await dbService.getVocabularyById(vocabId);
     if (removed) queueCloudVocabularyDelete(removed.normalizedTerm);
     await dbService.deleteVocabulary(vocabId);
-    queueVocabularySync();
     void refreshWordReminders(await dbService.getAllVocabulary());
     setVocabularyList((prev) => prev.filter((v) => v.id !== vocabId));
     setAppearances((prev) => prev.filter((a) => a.vocabularyId !== vocabId));
@@ -434,7 +433,7 @@ export default function App() {
       updatedAt: Date.now(),
     };
     await dbService.saveVocabulary(updated);
-    queueVocabularySync();
+    queueVocabularyUpload(updated);
     void refreshWordReminders(await dbService.getAllVocabulary());
     setVocabularyList((prev) => prev.map((v) => (v.id === vocab.id ? updated : v)));
   };
@@ -448,7 +447,7 @@ export default function App() {
         updatedAt: Date.now(),
       };
       await dbService.saveVocabulary(updated);
-      queueVocabularySync();
+      queueVocabularyUpload(updated);
       void refreshWordReminders(await dbService.getAllVocabulary());
       setVocabularyList((prev) => prev.map((v) => (v.id === vocab.id ? updated : v)));
     },

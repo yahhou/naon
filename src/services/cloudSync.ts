@@ -86,13 +86,15 @@ export const loginCloudAccount = (email: string, password: string) =>
 export const logoutCloudAccount = () => signOut(services().auth);
 
 let currentUser: User | null = null;
-let automaticSyncTimer: number | null = null;
-let syncInProgress = false;
-let syncRequestedAgain = false;
+let wordUploadTimer: number | null = null;
 
-/** Tracks the signed-in cloud user. Downloads happen only on the explicit
+type CloudWordDeletion = { normalizedTerm: string; deleted: true; updatedAt: number };
+type PendingWordUpload = CloudVocabulary | CloudWordDeletion;
+const pendingWordUploads = new Map<string, PendingWordUpload>();
+
+/** Tracks the signed-in cloud user. Reads happen only on the explicit
  *  "Sync now" button (Settings) to stay well inside the Firestore free tier;
- *  local edits and test answers are uploaded as single writes. */
+ *  local edits and test answers are written as single documents (0 reads). */
 export function startAutomaticVocabularySync(_onCloudChange: () => void): () => void {
   const unsubscribe = watchCloudUser((user) => {
     currentUser = user;
@@ -100,32 +102,41 @@ export function startAutomaticVocabularySync(_onCloudChange: () => void): () => 
   return () => {
     currentUser = null;
     unsubscribe();
-    if (automaticSyncTimer !== null) window.clearTimeout(automaticSyncTimer);
+    if (wordUploadTimer !== null) window.clearTimeout(wordUploadTimer);
   };
 }
 
-export function queueVocabularySync(onCloudChange?: () => void): void {
+/** Queues one changed word for a single-document write (no reads). */
+export function queueVocabularyUpload(word: Vocabulary): void {
   if (!currentUser || !isCloudSyncConfigured()) return;
-  if (automaticSyncTimer !== null) window.clearTimeout(automaticSyncTimer);
-  automaticSyncTimer = window.setTimeout(async () => {
-    if (syncInProgress) {
-      syncRequestedAgain = true;
-      return;
-    }
-    syncInProgress = true;
-    try {
-      const result = await syncVocabularyNow(currentUser!);
-      if (result.added + result.updated > 0) onCloudChange?.();
-    } catch (error) {
-      console.warn('Naon cloud sync failed:', error);
-    } finally {
-      syncInProgress = false;
-      if (syncRequestedAgain) {
-        syncRequestedAgain = false;
-        queueVocabularySync(onCloudChange);
-      }
-    }
+  pendingWordUploads.set(word.normalizedTerm, toCloudVocabulary(word));
+  scheduleWordUpload();
+}
+
+function scheduleWordUpload(): void {
+  if (wordUploadTimer !== null) window.clearTimeout(wordUploadTimer);
+  wordUploadTimer = window.setTimeout(() => {
+    wordUploadTimer = null;
+    void flushWordUploads();
   }, 700);
+}
+
+async function flushWordUploads(): Promise<void> {
+  const user = currentUser;
+  if (!user || !isCloudSyncConfigured() || pendingWordUploads.size === 0) return;
+  const entries = Array.from(pendingWordUploads.entries());
+  pendingWordUploads.clear();
+  const { firestore } = services();
+  const words = collection(firestore, 'users', user.uid, 'vocabulary');
+  for (const [normalizedTerm, entry] of entries) {
+    try {
+      await setDoc(doc(words, pathKey(normalizedTerm)), entry);
+      if ('deleted' in entry) removePendingDelete(normalizedTerm);
+    } catch (error) {
+      console.warn('Naon cloud vocabulary upload failed:', error);
+      if (!pendingWordUploads.has(normalizedTerm)) pendingWordUploads.set(normalizedTerm, entry);
+    }
+  }
 }
 
 const tombstoneKey = 'naon.cloud-vocab-deletions';
@@ -138,10 +149,18 @@ function getPendingDeletes(): Array<{ normalizedTerm: string; deletedAt: number 
   }
 }
 
+function removePendingDelete(normalizedTerm: string): void {
+  const next = getPendingDeletes().filter((row) => row.normalizedTerm !== normalizedTerm);
+  localStorage.setItem(tombstoneKey, JSON.stringify(next));
+}
+
 export function queueCloudVocabularyDelete(normalizedTerm: string): void {
   const next = getPendingDeletes().filter((row) => row.normalizedTerm !== normalizedTerm);
   next.push({ normalizedTerm, deletedAt: Date.now() });
   localStorage.setItem(tombstoneKey, JSON.stringify(next));
+  if (!currentUser || !isCloudSyncConfigured()) return;
+  pendingWordUploads.set(normalizedTerm, { normalizedTerm, deleted: true, updatedAt: Date.now() });
+  scheduleWordUpload();
 }
 
 function toCloudVocabulary(word: Vocabulary): CloudVocabulary {
