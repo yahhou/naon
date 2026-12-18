@@ -305,6 +305,7 @@ const TrainingView: React.FC<TrainingViewProps> = ({
         reviewedAt: now,
         mode: 'test',
         format,
+        normalizedTerm: card.vocab.normalizedTerm,
         ...(pickedVocabularyId ? { pickedVocabularyId } : {}),
       };
       try {

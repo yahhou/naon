@@ -204,6 +204,9 @@ export interface TrainingLog {
   format?: 'choice' | 'fill' | 'order' | 'spell';
   /** Test mode only: id of the wrong meaning the user picked. */
   pickedVocabularyId?: string;
+  /** Test mode only: the word's normalized term. It is the same on every
+   *  device (unlike vocabularyId), so synced test grades match across devices. */
+  normalizedTerm?: string;
 }
 
 export interface DictionaryEntry {

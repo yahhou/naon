@@ -132,7 +132,8 @@ async function flushWordUploads(): Promise<void> {
   const words = collection(firestore, 'users', user.uid, 'vocabulary');
   for (const [normalizedTerm, entry] of entries) {
     try {
-      await setDoc(doc(words, pathKey(normalizedTerm)), entry);
+      // merge keeps cloud-only fields such as `aliases` written by sync.
+      await setDoc(doc(words, pathKey(normalizedTerm)), entry, { merge: true });
       if ('deleted' in entry) removePendingDelete(normalizedTerm);
     } catch (error) {
       console.warn('Naon cloud vocabulary upload failed:', error);
@@ -346,9 +347,11 @@ interface CloudTrainingLog {
   mode?: TrainingLog['mode'];
   format?: TrainingLog['format'];
   pickedVocabularyId?: string;
+  /** Stable word key shared by all devices (vocabulary ids are device-local). */
+  normalizedTerm?: string;
 }
 
-function toCloudTrainingLog(log: TrainingLog): CloudTrainingLog {
+function toCloudTrainingLog(log: TrainingLog, normalizedTerm?: string): CloudTrainingLog {
   return {
     id: log.id,
     vocabularyId: log.vocabularyId,
@@ -357,6 +360,7 @@ function toCloudTrainingLog(log: TrainingLog): CloudTrainingLog {
     mode: log.mode,
     format: log.format,
     pickedVocabularyId: log.pickedVocabularyId,
+    ...(normalizedTerm ? { normalizedTerm } : {}),
   };
 }
 
@@ -380,6 +384,9 @@ function parseCloudTrainingLog(raw: unknown): CloudTrainingLog | null {
     ...(format ? { format } : {}),
     ...(typeof r.pickedVocabularyId === 'string' && r.pickedVocabularyId
       ? { pickedVocabularyId: r.pickedVocabularyId }
+      : {}),
+    ...(typeof r.normalizedTerm === 'string' && r.normalizedTerm
+      ? { normalizedTerm: r.normalizedTerm }
       : {}),
   };
 }
@@ -420,7 +427,12 @@ export async function uploadTrainingLog(log: TrainingLog): Promise<void> {
   try {
     const { firestore } = services();
     const logsCol = collection(firestore, 'users', currentUser.uid, 'trainingLogs');
-    await setDoc(doc(logsCol, encodeURIComponent(log.id)), toCloudTrainingLog(log));
+    let normalizedTerm = log.normalizedTerm;
+    if (!normalizedTerm) {
+      const words = await dbService.getAllVocabulary();
+      normalizedTerm = words.find((word) => word.id === log.vocabularyId)?.normalizedTerm;
+    }
+    await setDoc(doc(logsCol, encodeURIComponent(log.id)), toCloudTrainingLog(log, normalizedTerm));
     const uploaded = getUploadedIds(currentUser.uid);
     uploaded.add(log.id);
     saveUploadedIds(currentUser.uid, uploaded);
@@ -443,6 +455,9 @@ export async function syncTrainingLogsNow(
   const logsCol = collection(firestore, 'users', user.uid, 'trainingLogs');
   const localLogs = (await dbService.getAllTrainingLogs()).filter((log) => log.mode === 'test');
   const localById = new Map(localLogs.map((log) => [log.id, log]));
+  const localVocab = await dbService.getAllVocabulary();
+  const termByLocalId = new Map(localVocab.map((word) => [word.id, word.normalizedTerm]));
+  const localIdByTerm = new Map(localVocab.map((word) => [word.normalizedTerm, word.id]));
   const uploaded = getUploadedIds(user.uid);
   let added = 0;
   let updated = 0;
@@ -450,7 +465,8 @@ export async function syncTrainingLogsNow(
   // 1. Push local test logs that were not uploaded yet (1 write each, no reads).
   for (const log of localLogs) {
     if (uploaded.has(log.id)) continue;
-    await setDoc(doc(logsCol, encodeURIComponent(log.id)), toCloudTrainingLog(log));
+    const term = log.normalizedTerm ?? termByLocalId.get(log.vocabularyId);
+    await setDoc(doc(logsCol, encodeURIComponent(log.id)), toCloudTrainingLog(log, term));
     uploaded.add(log.id);
     added++;
   }
@@ -462,16 +478,29 @@ export async function syncTrainingLogsNow(
     const remote = parseCloudTrainingLog(row.data());
     if (!remote) continue;
     // A log uploaded from another device carries that device's vocabulary id.
-    // Point it at the word this device has.
-    const vocabularyId = idRemap?.get(remote.vocabularyId) ?? remote.vocabularyId;
+    // Match it by its device-independent normalizedTerm first; fall back to
+    // the id map for old logs that have no term stored yet.
+    const byTerm = remote.normalizedTerm
+      ? localIdByTerm.get(remote.normalizedTerm)
+      : undefined;
+    const vocabularyId = byTerm ?? idRemap?.get(remote.vocabularyId) ?? remote.vocabularyId;
     const pickedVocabularyId = remote.pickedVocabularyId
       ? idRemap?.get(remote.pickedVocabularyId) ?? remote.pickedVocabularyId
       : undefined;
+    if (!remote.normalizedTerm) {
+      // Heal old cloud logs so other devices can match them by term too.
+      const knownTerm = termByLocalId.get(vocabularyId);
+      if (knownTerm) await setDoc(row.ref, { normalizedTerm: knownTerm }, { merge: true });
+    }
     const existing = localById.get(remote.id);
     if (existing) {
-      if (existing.vocabularyId !== vocabularyId) {
+      if (existing.vocabularyId !== vocabularyId || (!existing.normalizedTerm && remote.normalizedTerm)) {
         // Repair logs saved before the two devices' ids were matched.
-        await dbService.saveTrainingLog({ ...existing, vocabularyId });
+        await dbService.saveTrainingLog({
+          ...existing,
+          vocabularyId,
+          ...(remote.normalizedTerm ? { normalizedTerm: remote.normalizedTerm } : {}),
+        });
         updated++;
       }
       continue;
@@ -484,6 +513,7 @@ export async function syncTrainingLogsNow(
       mode: 'test',
       ...(remote.format ? { format: remote.format } : {}),
       ...(pickedVocabularyId ? { pickedVocabularyId } : {}),
+      ...(remote.normalizedTerm ? { normalizedTerm: remote.normalizedTerm } : {}),
     };
     await dbService.saveTrainingLog(saved);
     localById.set(saved.id, saved);
