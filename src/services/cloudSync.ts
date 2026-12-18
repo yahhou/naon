@@ -11,9 +11,7 @@ import {
   doc,
   getDocs,
   initializeFirestore,
-  query,
   setDoc,
-  where,
   type Firestore,
 } from 'firebase/firestore';
 import { getApp, getApps, initializeApp } from 'firebase/app';
@@ -391,13 +389,12 @@ function parseCloudTrainingLog(raw: unknown): CloudTrainingLog | null {
 //
 // Writes: each finished test answer is uploaded directly as ONE document
 // write (no reads).
-// Reads: only the explicit "Sync now" button reads. Test logs are fetched
-// incrementally: only documents at/after the last seen timestamp (with a
-// 1-hour overlap for device clock differences), deduped by id.
+// Reads: only the explicit "Sync now" button reads. Every test log is read
+// and deduped by id. A timestamp filter cannot work here: a device that
+// syncs later may upload answers older than this device's newest answer,
+// so those logs would never arrive and grades (A-E) would differ per device.
 
-const TEST_SYNC_BUFFER_MS = 60 * 60 * 1000;
 const uploadedKey = (uid: string) => `naon.cloud-training-uploaded-${uid}`;
-const highestKey = (uid: string) => `naon.cloud-training-high-${uid}`;
 
 function getUploadedIds(uid: string): Set<string> {
   try {
@@ -417,19 +414,6 @@ function saveUploadedIds(uid: string, ids: Set<string>): void {
   }
 }
 
-function getHighestSyncedAt(uid: string): number {
-  const value = Number(localStorage.getItem(highestKey(uid)) || '0');
-  return Number.isFinite(value) && value > 0 ? value : 0;
-}
-
-function setHighestSyncedAt(uid: string, ts: number): void {
-  try {
-    if (ts > getHighestSyncedAt(uid)) localStorage.setItem(highestKey(uid), String(ts));
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
 /** Uploads one test answer directly (1 write, 0 reads). */
 export async function uploadTrainingLog(log: TrainingLog): Promise<void> {
   if (!currentUser || !isCloudSyncConfigured() || log.mode !== 'test') return;
@@ -440,7 +424,6 @@ export async function uploadTrainingLog(log: TrainingLog): Promise<void> {
     const uploaded = getUploadedIds(currentUser.uid);
     uploaded.add(log.id);
     saveUploadedIds(currentUser.uid, uploaded);
-    setHighestSyncedAt(currentUser.uid, log.reviewedAt);
   } catch (error) {
     console.warn('Naon training log upload failed:', error);
   }
@@ -449,8 +432,8 @@ export async function uploadTrainingLog(log: TrainingLog): Promise<void> {
 /**
  * Merges TEST answer history with the cloud copy (manual sync). Test logs are
  * what grades (A-E) are derived from, so this keeps ranks identical on every
- * signed-in device. Local logs not yet uploaded are pushed; cloud logs newer
- * than the last sync are fetched, saved locally and deduped by id.
+ * signed-in device. Local logs not yet uploaded are pushed; all cloud logs
+ * are fetched, saved locally and deduped by id.
  */
 export async function syncTrainingLogsNow(
   user: User,
@@ -473,20 +456,11 @@ export async function syncTrainingLogsNow(
   }
   if (added > 0) saveUploadedIds(user.uid, uploaded);
 
-  // 2. Fetch only newer cloud logs (incremental read, first sync = all).
-  const highest = Math.max(
-    getHighestSyncedAt(user.uid),
-    localLogs.reduce((max, log) => Math.max(max, log.reviewedAt), 0),
-  );
-  const since = Math.max(0, highest - TEST_SYNC_BUFFER_MS);
-  const snapshot = since > 0
-    ? await getDocs(query(logsCol, where('reviewedAt', '>=', since)))
-    : await getDocs(logsCol);
-  let maxSeen = highest;
+  // 2. Fetch all cloud logs; local ids skip what this device already has.
+  const snapshot = await getDocs(logsCol);
   for (const row of snapshot.docs) {
     const remote = parseCloudTrainingLog(row.data());
     if (!remote) continue;
-    maxSeen = Math.max(maxSeen, remote.reviewedAt);
     // A log uploaded from another device carries that device's vocabulary id.
     // Point it at the word this device has.
     const vocabularyId = idRemap?.get(remote.vocabularyId) ?? remote.vocabularyId;
@@ -515,11 +489,10 @@ export async function syncTrainingLogsNow(
     localById.set(saved.id, saved);
     added++;
   }
-  if (maxSeen > 0) setHighestSyncedAt(user.uid, maxSeen);
   return { added, updated };
 }
 
-/** Manual sync: words (full merge) + test history (incremental). */
+/** Manual sync: words (full merge) + test history (full merge). */
 export async function syncAllNow(user: User): Promise<{
   wordsAdded: number;
   wordsUpdated: number;
