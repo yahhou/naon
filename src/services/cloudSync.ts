@@ -9,7 +9,9 @@ import {
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
+  increment,
   initializeFirestore,
   setDoc,
   type Firestore,
@@ -48,6 +50,8 @@ interface CloudVocabulary {
   /** Other device-local ids this word had before merging. Lets each device
    *  map synced test logs back to its own vocabulary id. */
   aliases?: string[];
+  /** Correct test answers for this word on any device (max-merged). */
+  testCorrectCount?: number;
 }
 
 const config = {
@@ -208,8 +212,10 @@ function mergeCloudVocabulary(remote: CloudVocabulary, local?: Vocabulary): Voca
     };
   }
   const localSenseById = new Map((local.senses || []).map((sense) => [sense.id, sense]));
+  const syncedCount = Math.max(remote.testCorrectCount || 0, local.testCorrectCount || 0);
   return {
     ...local,
+    ...(syncedCount > 0 ? { testCorrectCount: syncedCount } : {}),
     id: local.id,
     term: remote.term,
     normalizedTerm: remote.normalizedTerm,
@@ -283,6 +289,16 @@ export async function syncVocabularyNow(user: User): Promise<{
   ]));
   const localWords = await dbService.getAllVocabulary();
   const localByTerm = new Map(localWords.map((word) => [word.normalizedTerm, word]));
+  // Correct test answers this device knows for each word: max of its stored
+  // synced count and its local test history. Grades are derived from this.
+  const localLogs = await dbService.getAllTrainingLogs();
+  const logCountById = new Map<string, number>();
+  for (const log of localLogs) {
+    if (log.mode !== 'test' || log.result !== 'remembered') continue;
+    logCountById.set(log.vocabularyId, (logCountById.get(log.vocabularyId) || 0) + 1);
+  }
+  const testCountForLocal = (local: Vocabulary): number =>
+    Math.max(local.testCorrectCount || 0, logCountById.get(local.id) || 0);
   let added = 0;
   let updated = 0;
 
@@ -297,9 +313,16 @@ export async function syncVocabularyNow(user: User): Promise<{
       }
       continue;
     }
+    const remoteCount = typeof remote.testCorrectCount === 'number' && remote.testCorrectCount > 0
+      ? Math.floor(remote.testCorrectCount)
+      : 0;
+    const localCount = local ? testCountForLocal(local) : 0;
+    const mergedCount = Math.max(remoteCount, localCount);
     const remoteIds = uniqueIds([remote.id], remote.aliases);
     if (!local) {
-      await dbService.saveVocabulary(mergeCloudVocabulary(remote));
+      const mergedWord = mergeCloudVocabulary(remote);
+      if (mergedCount > 0) mergedWord.testCorrectCount = mergedCount;
+      await dbService.saveVocabulary(mergedWord);
       for (const id of remoteIds) idRemap.set(id, remote.id);
       added++;
     } else {
@@ -310,27 +333,49 @@ export async function syncVocabularyNow(user: User): Promise<{
       const allIds = uniqueIds(remoteIds, [localId]);
       const aliasesComplete = allIds.every((id) => remoteIds.includes(id));
       const remoteUpdatedAt = remote.updatedAt || 0;
+      let countWritten = false;
       // Equal timestamps still exchange example sentences, so words synced
       // before sentence support get their 例文 filled in on both devices.
       if (
         remoteUpdatedAt > local.updatedAt
         || (remoteUpdatedAt === local.updatedAt && localMissingSentences(remote, local))
       ) {
-        await dbService.saveVocabulary(mergeCloudVocabulary(remote, local));
+        const merged = mergeCloudVocabulary(remote, local);
+        if (mergedCount > 0) merged.testCorrectCount = mergedCount;
+        await dbService.saveVocabulary(merged);
         if (!aliasesComplete) await setDoc(ref, { aliases: allIds }, { merge: true });
         updated++;
       } else if (local.updatedAt > remoteUpdatedAt || cloudMissingSentences(remote, local)) {
-        await setDoc(ref, { ...toCloudVocabulary(local), aliases: allIds });
+        await setDoc(ref, {
+          ...toCloudVocabulary(local),
+          aliases: allIds,
+          ...(mergedCount > 0 ? { testCorrectCount: mergedCount } : {}),
+        });
+        countWritten = mergedCount > 0;
+        if (mergedCount > 0 && (local.testCorrectCount || 0) !== mergedCount) {
+          await dbService.saveVocabulary({ ...local, testCorrectCount: mergedCount });
+        }
         updated++;
-      } else if (!aliasesComplete) {
-        await setDoc(ref, { aliases: allIds }, { merge: true });
+      } else {
+        if (!aliasesComplete) await setDoc(ref, { aliases: allIds }, { merge: true });
+        // Keep the stored local count in step with the synced maximum.
+        if ((local.testCorrectCount || 0) !== mergedCount && mergedCount > 0) {
+          await dbService.saveVocabulary({ ...local, testCorrectCount: mergedCount });
+        }
+      }
+      if (mergedCount > remoteCount && !countWritten) {
+        await setDoc(ref, { testCorrectCount: mergedCount }, { merge: true });
       }
     }
   }
 
   for (const local of localWords) {
     if (localByTerm.has(local.normalizedTerm) && !cloudByTerm.has(local.normalizedTerm)) {
-      await setDoc(doc(words, pathKey(local.normalizedTerm)), toCloudVocabulary(local));
+      const count = testCountForLocal(local);
+      await setDoc(doc(words, pathKey(local.normalizedTerm)), {
+        ...toCloudVocabulary(local),
+        ...(count > 0 ? { testCorrectCount: count } : {}),
+      });
       added++;
     }
   }
@@ -436,6 +481,28 @@ export async function uploadTrainingLog(log: TrainingLog): Promise<void> {
     const uploaded = getUploadedIds(currentUser.uid);
     uploaded.add(log.id);
     saveUploadedIds(currentUser.uid, uploaded);
+    // A correct test answer raises the word's synced score right away, so the
+    // grade travels with the word even before the history sync runs.
+    if (log.result === 'remembered' && normalizedTerm) {
+      const words = await dbService.getAllVocabulary();
+      const localWord = words.find((word) => word.normalizedTerm === normalizedTerm);
+      if (localWord) {
+        const remembered = (await dbService.getAllTrainingLogs()).filter(
+          (row) => row.mode === 'test' && row.result === 'remembered' && row.vocabularyId === localWord.id,
+        ).length;
+        const nextCount = Math.max(localWord.testCorrectCount || 0, remembered, 1);
+        if (nextCount !== (localWord.testCorrectCount || 0)) {
+          await dbService.saveVocabulary({ ...localWord, testCorrectCount: nextCount });
+        }
+        const wordRef = doc(
+          collection(firestore, 'users', currentUser.uid, 'vocabulary'),
+          pathKey(normalizedTerm),
+        );
+        if ((await getDoc(wordRef)).exists()) {
+          await setDoc(wordRef, { testCorrectCount: increment(1) }, { merge: true });
+        }
+      }
+    }
   } catch (error) {
     console.warn('Naon training log upload failed:', error);
   }

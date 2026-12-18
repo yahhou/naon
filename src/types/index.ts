@@ -53,6 +53,9 @@ export interface Vocabulary {
   sourceSentenceIndex?: number;  // Index of that sentence within its book
   appearanceCount: number;
   maxGap?: number;            // Max intervening words for discontinuous expressions (default: 5)
+  /** Correct test answers known on any device (synced max, never decreases).
+   *  Combined with the test history when grades (A-E) are computed. */
+  testCorrectCount?: number;
 }
 
 export interface Appearance {

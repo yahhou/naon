@@ -30,9 +30,12 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(true);
 
   const refreshTrainingStates = useCallback(async () => {
-    const logs = await dbService.getAllTrainingLogs();
+    const [logs, words] = await Promise.all([
+      dbService.getAllTrainingLogs(),
+      dbService.getAllVocabulary(),
+    ]);
     const grades = new Map<string, VocabularyGrade>();
-    computeVocabularyGrades(logs).forEach((info, id) => grades.set(id, info.grade));
+    computeVocabularyGrades(logs, words).forEach((info, id) => grades.set(id, info.grade));
     setVocabularyGrades(grades);
   }, []);
 

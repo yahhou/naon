@@ -43,7 +43,7 @@ const StatusView: React.FC<StatusViewProps> = ({ vocabularyList }) => {
 
   const gradeCounts = useMemo(() => {
     const counts: Record<VocabularyGrade, number> = { A: 0, B: 0, C: 0, D: 0, E: 0 };
-    const grades = computeVocabularyGrades(logs);
+    const grades = computeVocabularyGrades(logs, vocabularyList);
     let graded = 0;
     for (const vocab of vocabularyList) {
       // Every registered word starts at E.

@@ -343,11 +343,20 @@ export function gradeForCorrectCount(correctCount: number): VocabularyGrade {
  */
 export function computeVocabularyGrades(
   logs: TrainingLog[],
+  vocabulary?: Vocabulary[],
 ): Map<string, { correctCount: number; grade: VocabularyGrade }> {
   const counts = new Map<string, number>();
   for (const log of logs) {
     if (!isTestLog(log) || log.result !== 'remembered') continue;
     counts.set(log.vocabularyId, (counts.get(log.vocabularyId) || 0) + 1);
+  }
+  // Words also carry the synced score from other devices (max-merged), so a
+  // grade arrives with the word even when its test history has not synced yet.
+  for (const word of vocabulary || []) {
+    const synced = typeof word.testCorrectCount === 'number' && word.testCorrectCount > 0
+      ? Math.floor(word.testCorrectCount)
+      : 0;
+    if (synced > (counts.get(word.id) || 0)) counts.set(word.id, synced);
   }
   const result = new Map<string, { correctCount: number; grade: VocabularyGrade }>();
   counts.forEach((correctCount, id) => {
