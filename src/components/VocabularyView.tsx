@@ -192,6 +192,13 @@ const VocabCard = React.memo<VocabCardProps>(function VocabCard({
               </p>
             </div>
           )}
+
+          {expanded && item.encounterPlace && (
+            <div className="mt-1 text-[11px] text-white/80">
+              <span className="font-semibold">Encountered:</span>{' '}
+              <span className="whitespace-pre-wrap">{item.encounterPlace}</span>
+            </div>
+          )}
         </div>
 
         {/* Right: Actions & Appearance Stats */}
@@ -380,7 +387,8 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
           const matchDisplay = item.displayExpression?.toLowerCase().includes(q);
           const matchMeaning = item.meaning.toLowerCase().includes(q);
           const matchExplanation = item.explanation?.toLowerCase().includes(q);
-          if (!matchTerm && !matchDisplay && !matchMeaning && !matchExplanation) return false;
+          const matchEncounter = item.encounterPlace?.toLowerCase().includes(q);
+          if (!matchTerm && !matchDisplay && !matchMeaning && !matchExplanation && !matchEncounter) return false;
         }
 
         return true;

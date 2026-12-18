@@ -4,6 +4,7 @@ import { Sentence, Vocabulary, ReadingSettings } from '../types';
 import { matchSentenceTokens, TokenSpan } from '../services/textMatcher';
 import { legibleTextColor, SELECTION_BG_COLOR } from '../utils/color';
 import { VocabularyPopup } from './VocabularyPopup';
+import { VocabularyGrade } from '../services/training';
 
 export interface SelectedTokenRef {
   id: string;
@@ -27,6 +28,8 @@ interface InteractiveSentenceProps {
   onStatusChange?: (vocab: Vocabulary, status: Vocabulary['status']) => void;
   onRecordEncounter?: (vocab: Vocabulary) => void;
   onTextSelection: (text: string, rect: DOMRect) => void;
+  /** Test grades (A-E) per vocabulary id, used for the popup colors. */
+  grades?: Map<string, VocabularyGrade>;
 }
 
 interface BridgeLine {
@@ -51,6 +54,7 @@ export const InteractiveSentence: React.FC<InteractiveSentenceProps> = ({
   onDeleteVocab,
   onRecordEncounter,
   onTextSelection,
+  grades,
 }) => {
   const [activePopupVocab, setActivePopupVocab] = useState<Vocabulary | null>(null);
   const [activePopupMatchedForm, setActivePopupMatchedForm] = useState<string | undefined>(undefined);
@@ -526,6 +530,7 @@ export const InteractiveSentence: React.FC<InteractiveSentenceProps> = ({
             matchedForm={activePopupMatchedForm}
             isInflected={activePopupIsInflected}
             settings={settings}
+            grade={grades?.get(activePopupVocab.id)}
             onEdit={onEditVocab}
             onDelete={onDeleteVocab}
           />

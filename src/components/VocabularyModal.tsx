@@ -48,6 +48,7 @@ export const VocabularyModal: React.FC<VocabularyModalProps> = ({
   const [term, setTerm] = useState(initialTerm);
   const [meaning, setMeaning] = useState('');
   const [explanation, setExplanation] = useState('');
+  const [encounterPlace, setEncounterPlace] = useState('');
   // Already-registered card found for this spelling (add-sense mode target).
   const [existingVocab, setExistingVocab] = useState<Vocabulary | null>(null);
   // Editable meanings in the edit mode (s[0] is the primary meaning).
@@ -117,9 +118,11 @@ export const VocabularyModal: React.FC<VocabularyModalProps> = ({
       setTerm(initialVocab.displayExpression || initialVocab.term);
       setMeaning(initialVocab.meaning || '');
       setExplanation(initialVocab.explanation || '');
+      setEncounterPlace(initialVocab.encounterPlace || '');
     } else {
       const cleanTerm = initialTerm.trim();
       setTerm(cleanTerm);
+      setEncounterPlace('');
 
       // Auto-lookup dictionary
       const lookupKey = cleanTerm.replace(/\s*\.\.\.\s*/g, ' ');
@@ -280,6 +283,7 @@ export const VocabularyModal: React.FC<VocabularyModalProps> = ({
         meaning: keptSenses[0].meaning,
         ipa: initialVocab.ipa,
         explanation: explanation.trim() || undefined,
+        encounterPlace: encounterPlace.trim() || undefined,
         status: initialVocab.status || 'learning',
         inflections: Array.from(inflectionsSet),
         createdAt: initialVocab.createdAt,
@@ -308,6 +312,7 @@ export const VocabularyModal: React.FC<VocabularyModalProps> = ({
       meaning: meaning.trim(),
       ipa: undefined,
       explanation: explanation.trim() || undefined,
+      encounterPlace: encounterPlace.trim() || undefined,
       status: 'learning',
       inflections: Array.from(inflectionsSet),
       createdAt: now,
@@ -555,6 +560,23 @@ export const VocabularyModal: React.FC<VocabularyModalProps> = ({
               onChange={(e) => setExplanation(e.target.value)}
               className="w-full resize-y px-3.5 py-2 text-xs leading-relaxed rounded-xl bg-stone-100 dark:bg-stone-800 text-stone-900 dark:text-stone-100 border-none outline-none focus:outline-none focus:ring-0"
               placeholder="e.g. usage, nuance, or background for this word"
+            />
+          </div>
+          )}
+
+          {/* Encounter place — where the user met this expression. Hidden in
+              add-sense mode: the existing card keeps its own value. */}
+          {!addSenseMode && (
+          <div>
+            <label className="block text-[11px] font-semibold text-stone-500 mb-1">
+              Where I encountered it (optional)
+            </label>
+            <textarea
+              rows={2}
+              value={encounterPlace}
+              onChange={(e) => setEncounterPlace(e.target.value)}
+              className="w-full resize-y px-3.5 py-2 text-xs leading-relaxed rounded-xl bg-stone-100 dark:bg-stone-800 text-stone-900 dark:text-stone-100 border-none outline-none focus:outline-none focus:ring-0"
+              placeholder="e.g. book title, film, podcast, conversation"
             />
           </div>
           )}

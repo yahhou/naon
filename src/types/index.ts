@@ -43,6 +43,7 @@ export interface Vocabulary {
   senses?: VocabularySense[]; // All meanings of this spelling (senses[0] == meaning)
   ipa?: string;               // International Phonetic Alphabet
   explanation?: string;       // Usage/definition
+  encounterPlace?: string;    // Where the expression was encountered (book, film, conversation, ...)
   status: VocabularyStatus;
   inflections?: string[];     // Alternative or inflected forms e.g. ["kept ... going"]
   createdAt: number;

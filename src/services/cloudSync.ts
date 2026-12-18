@@ -42,10 +42,14 @@ interface CloudVocabulary {
   sourceSentenceIndex?: number;
   ipa?: string;
   explanation?: string;
+  encounterPlace?: string;
   inflections?: string[];
   createdAt: number;
   updatedAt: number;
   deleted?: boolean;
+  /** Other device-local ids this word had before merging. Lets each device
+   *  map synced test logs back to its own vocabulary id. */
+  aliases?: string[];
 }
 
 const config = {
@@ -187,6 +191,7 @@ function toCloudVocabulary(word: Vocabulary): CloudVocabulary {
     sourceSentenceIndex: word.sourceSentenceIndex,
     ipa: word.ipa,
     explanation: word.explanation,
+    encounterPlace: word.encounterPlace,
     inflections: word.inflections,
     createdAt: word.createdAt,
     updatedAt: word.updatedAt,
@@ -195,8 +200,9 @@ function toCloudVocabulary(word: Vocabulary): CloudVocabulary {
 
 function mergeCloudVocabulary(remote: CloudVocabulary, local?: Vocabulary): Vocabulary {
   if (!local) {
+    const { aliases: _aliases, ...word } = remote;
     return {
-      ...remote,
+      ...word,
       status: 'new',
       sourceBooks: [],
       appearanceCount: 1,
@@ -219,6 +225,7 @@ function mergeCloudVocabulary(remote: CloudVocabulary, local?: Vocabulary): Voca
     sourceSentenceIndex: remote.sourceSentenceIndex ?? local.sourceSentenceIndex,
     ipa: remote.ipa,
     explanation: remote.explanation,
+    encounterPlace: remote.encounterPlace ?? local.encounterPlace,
     inflections: remote.inflections,
     updatedAt: remote.updatedAt,
   };
@@ -249,10 +256,18 @@ function pathKey(normalizedTerm: string): string {
 }
 
 /** Merge this device's vocabulary with the signed-in user's cloud copy. */
-export async function syncVocabularyNow(user: User): Promise<{ added: number; updated: number }> {
+export async function syncVocabularyNow(user: User): Promise<{
+  added: number;
+  updated: number;
+  /** Any device's vocabulary id → this device's vocabulary id. */
+  idRemap: Map<string, string>;
+}> {
   const { firestore } = services();
   const words = collection(firestore, 'users', user.uid, 'vocabulary');
   const pendingDeletes = getPendingDeletes();
+  const idRemap = new Map<string, string>();
+  const uniqueIds = (...lists: Array<Array<string | undefined> | undefined>): string[] =>
+    Array.from(new Set(lists.flat().filter((id): id is string => typeof id === 'string' && id.length > 0)));
 
   for (const tombstone of pendingDeletes) {
     await setDoc(doc(words, pathKey(tombstone.normalizedTerm)), {
@@ -283,10 +298,18 @@ export async function syncVocabularyNow(user: User): Promise<{ added: number; up
       }
       continue;
     }
+    const remoteIds = uniqueIds([remote.id], remote.aliases);
     if (!local) {
       await dbService.saveVocabulary(mergeCloudVocabulary(remote));
+      for (const id of remoteIds) idRemap.set(id, remote.id);
       added++;
     } else {
+      const localId = local.id;
+      // Every id another device used for this word now points at our local id,
+      // so test logs download under the word this device has.
+      for (const id of remoteIds) idRemap.set(id, localId);
+      const allIds = uniqueIds(remoteIds, [localId]);
+      const aliasesComplete = allIds.every((id) => remoteIds.includes(id));
       const remoteUpdatedAt = remote.updatedAt || 0;
       // Equal timestamps still exchange example sentences, so words synced
       // before sentence support get their 例文 filled in on both devices.
@@ -295,10 +318,13 @@ export async function syncVocabularyNow(user: User): Promise<{ added: number; up
         || (remoteUpdatedAt === local.updatedAt && localMissingSentences(remote, local))
       ) {
         await dbService.saveVocabulary(mergeCloudVocabulary(remote, local));
+        if (!aliasesComplete) await setDoc(ref, { aliases: allIds }, { merge: true });
         updated++;
       } else if (local.updatedAt > remoteUpdatedAt || cloudMissingSentences(remote, local)) {
-        await setDoc(ref, toCloudVocabulary(local));
+        await setDoc(ref, { ...toCloudVocabulary(local), aliases: allIds });
         updated++;
+      } else if (!aliasesComplete) {
+        await setDoc(ref, { aliases: allIds }, { merge: true });
       }
     }
   }
@@ -311,7 +337,7 @@ export async function syncVocabularyNow(user: User): Promise<{ added: number; up
   }
 
   if (pendingDeletes.length) localStorage.removeItem(tombstoneKey);
-  return { added, updated };
+  return { added, updated, idRemap };
 }
 
 interface CloudTrainingLog {
@@ -426,11 +452,14 @@ export async function uploadTrainingLog(log: TrainingLog): Promise<void> {
  * signed-in device. Local logs not yet uploaded are pushed; cloud logs newer
  * than the last sync are fetched, saved locally and deduped by id.
  */
-export async function syncTrainingLogsNow(user: User): Promise<{ added: number; updated: number }> {
+export async function syncTrainingLogsNow(
+  user: User,
+  idRemap?: Map<string, string>,
+): Promise<{ added: number; updated: number }> {
   const { firestore } = services();
   const logsCol = collection(firestore, 'users', user.uid, 'trainingLogs');
   const localLogs = (await dbService.getAllTrainingLogs()).filter((log) => log.mode === 'test');
-  const localIds = new Set(localLogs.map((log) => log.id));
+  const localById = new Map(localLogs.map((log) => [log.id, log]));
   const uploaded = getUploadedIds(user.uid);
   let added = 0;
   let updated = 0;
@@ -458,17 +487,32 @@ export async function syncTrainingLogsNow(user: User): Promise<{ added: number; 
     const remote = parseCloudTrainingLog(row.data());
     if (!remote) continue;
     maxSeen = Math.max(maxSeen, remote.reviewedAt);
-    if (localIds.has(remote.id)) continue;
-    await dbService.saveTrainingLog({
+    // A log uploaded from another device carries that device's vocabulary id.
+    // Point it at the word this device has.
+    const vocabularyId = idRemap?.get(remote.vocabularyId) ?? remote.vocabularyId;
+    const pickedVocabularyId = remote.pickedVocabularyId
+      ? idRemap?.get(remote.pickedVocabularyId) ?? remote.pickedVocabularyId
+      : undefined;
+    const existing = localById.get(remote.id);
+    if (existing) {
+      if (existing.vocabularyId !== vocabularyId) {
+        // Repair logs saved before the two devices' ids were matched.
+        await dbService.saveTrainingLog({ ...existing, vocabularyId });
+        updated++;
+      }
+      continue;
+    }
+    const saved: TrainingLog = {
       id: remote.id,
-      vocabularyId: remote.vocabularyId,
+      vocabularyId,
       result: remote.result,
       reviewedAt: remote.reviewedAt,
       mode: 'test',
       ...(remote.format ? { format: remote.format } : {}),
-      ...(remote.pickedVocabularyId ? { pickedVocabularyId: remote.pickedVocabularyId } : {}),
-    });
-    localIds.add(remote.id);
+      ...(pickedVocabularyId ? { pickedVocabularyId } : {}),
+    };
+    await dbService.saveTrainingLog(saved);
+    localById.set(saved.id, saved);
     added++;
   }
   if (maxSeen > 0) setHighestSyncedAt(user.uid, maxSeen);
@@ -483,7 +527,7 @@ export async function syncAllNow(user: User): Promise<{
   logsUpdated: number;
 }> {
   const words = await syncVocabularyNow(user);
-  const logs = await syncTrainingLogsNow(user);
+  const logs = await syncTrainingLogsNow(user, words.idRemap);
   return {
     wordsAdded: words.added,
     wordsUpdated: words.updated,

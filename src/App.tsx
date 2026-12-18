@@ -569,6 +569,7 @@ export default function App() {
               onStatusChange={handleStatusChange}
               onRecordEncounter={handleRecordEncounter}
               onUpdateSettings={handleUpdateSettings}
+              grades={vocabularyGrades}
               onBackToLibrary={() => selectTab('library')}
               onBookUpdated={handleBookUpdated}
             />

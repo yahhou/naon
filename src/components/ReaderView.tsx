@@ -15,6 +15,7 @@ import {
   EyeOff,
 } from 'lucide-react';
 import { Book, NoteAttachment, Sentence, Vocabulary, ReadingSettings } from '../types';
+import { VocabularyGrade } from '../services/training';
 import { InteractiveSentence, SelectedTokenRef } from './InteractiveSentence';
 import { SelectionToolbar } from './SelectionToolbar';
 import { NoteEditorModal } from './NoteEditorModal';
@@ -54,6 +55,7 @@ interface ReaderViewProps {
   onStatusChange: (vocab: Vocabulary, status: Vocabulary['status']) => void;
   onRecordEncounter?: (vocab: Vocabulary) => void;
   onUpdateSettings: (newSettings: ReadingSettings) => void;
+  grades?: Map<string, VocabularyGrade>;
   onBackToLibrary: () => void;
   /** Reloads the book + its sentences from the DB (called after a note is
    *  edited in place so the reader re-renders with the new text). */
@@ -73,6 +75,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onStatusChange,
   onRecordEncounter,
   onUpdateSettings,
+  grades,
   onBackToLibrary,
   onBookUpdated,
 }) => {
@@ -1045,6 +1048,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 settings={settings}
                 isActive={true}
                 stagedTokens={stagedTokens}
+                grades={grades}
                 onRightClickToken={handleRightClickToken}
                 onSelectWord={(word) => onSelectWordToRegister(word, currentSentence.text, currentIndex)}
                 onConfirmStagedRegistration={() => handleRegisterFromStagedTokens()}
@@ -1078,6 +1082,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     settings={settings}
                   isActive={false}
                   stagedTokens={[]}
+                  grades={grades}
                   onRightClickToken={() => {}}
                   onSelectWord={(word) => onSelectWordToRegister(word, sentences[currentIndex - 1].text, currentIndex - 1)}
                   onEditVocab={onEditVocab}
@@ -1110,6 +1115,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     settings={settings}
                   isActive={true}
                   stagedTokens={stagedTokens}
+                  grades={grades}
                   onRightClickToken={handleRightClickToken}
                   onSelectWord={(word) => onSelectWordToRegister(word, currentSentence.text, currentIndex)}
                   onConfirmStagedRegistration={() => handleRegisterFromStagedTokens()}
@@ -1137,6 +1143,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     settings={settings}
                   isActive={false}
                   stagedTokens={[]}
+                  grades={grades}
                   onRightClickToken={() => {}}
                   onSelectWord={(word) => onSelectWordToRegister(word, sentences[currentIndex + 1].text, currentIndex + 1)}
                   onEditVocab={onEditVocab}

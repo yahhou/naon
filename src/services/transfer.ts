@@ -319,6 +319,8 @@ export function sanitizeVocabulary(raw: unknown): Vocabulary | null {
   if (ipa) vocab.ipa = ipa;
   const explanation = asOptionalString(r.explanation);
   if (explanation) vocab.explanation = explanation;
+  const encounterPlace = asOptionalString(r.encounterPlace);
+  if (encounterPlace) vocab.encounterPlace = encounterPlace;
   // Senses (per-meaning records). Kept as-is when structurally valid; a
   // record without senses falls back to the legacy single-meaning fields.
   if (Array.isArray(r.senses)) {
