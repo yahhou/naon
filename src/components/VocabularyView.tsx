@@ -352,7 +352,9 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
   const [categoryTab, setCategoryTab] = useState<
     'all' | 'words' | 'expressions' | 'discontinuous'
   >('all');
-  const [sortBy, setSortBy] = useState<'count' | 'recent' | 'alpha'>('recent');
+  const [sortBy, setSortBy] = useState<
+    'count' | 'recent' | 'alpha' | 'grade-high' | 'grade-low'
+  >('recent');
   // Incremental rendering: only the first page is in the DOM until the
   // sentinel at the list end scrolls near, so a 1000-entry database mounts
   // 30 cards instead of 1000.
@@ -402,9 +404,20 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
           const termB = b.displayExpression || b.term;
           return termA.localeCompare(termB);
         }
+        if (sortBy === 'grade-high' || sortBy === 'grade-low') {
+          // Grade order: A (highest) down to E (start grade).
+          const order: Record<VocabularyGrade, number> = { A: 4, B: 3, C: 2, D: 1, E: 0 };
+          const rankA = order[grades?.get(a.id) ?? 'E'];
+          const rankB = order[grades?.get(b.id) ?? 'E'];
+          const diff = sortBy === 'grade-high' ? rankB - rankA : rankA - rankB;
+          if (diff !== 0) return diff;
+          const termA = a.displayExpression || a.term;
+          const termB = b.displayExpression || b.term;
+          return termA.localeCompare(termB);
+        }
         return b.updatedAt - a.updatedAt;
       });
-  }, [vocabularyList, searchQuery, categoryTab, sortBy]);
+  }, [vocabularyList, searchQuery, categoryTab, sortBy, grades]);
 
   // Tab badge counts in ONE pass, recomputed only when the list changes —
   // previously these were three separate .filter() calls re-run on every
@@ -560,6 +573,8 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
             <option value="recent">Recently updated</option>
             <option value="count">Most frequent</option>
             <option value="alpha">Alphabetical (A-Z)</option>
+            <option value="grade-high">Rank: high to low (A → E)</option>
+            <option value="grade-low">Rank: low to high (E → A)</option>
           </select>
         </div>
       </div>

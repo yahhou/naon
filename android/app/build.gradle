@@ -11,7 +11,7 @@ apply plugin: 'com.android.application'
 // ---------------------------------------------------------------------------
 def rawVersionName = (System.getenv("VERSION_NAME")
     ?: project.findProperty("versionName")
-    ?: "1.0.9").toString()
+    ?: "1.1.0").toString()
 def appVersionName = rawVersionName.replaceFirst(/^v/, "")
 def versionParts = appVersionName.tokenize(".")
 def computedVersionCode = 0

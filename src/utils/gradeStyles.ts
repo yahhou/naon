@@ -2,7 +2,7 @@ import { VocabularyGrade } from '../services/training';
 
 /**
  * Visual style per test grade. Higher grades look stronger:
- *   A = gold with a soft glow, B = red, C = blue, D = green, E = violet.
+ *   A = gold with a soft glow, B = red, C = green, D = blue, E = violet.
  * Classes are static strings so Tailwind picks them up from this file.
  */
 export interface GradeStyle {
@@ -37,17 +37,17 @@ export const GRADE_STYLES: Record<VocabularyGrade, GradeStyle> = {
     vocabCard: 'vocab-card-b',
   },
   C: {
-    badge: 'bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-400/70',
-    card: 'border-sky-400/60 bg-sky-500/10',
-    letter: 'text-sky-600 dark:text-sky-400',
-    term: 'text-sky-600 dark:text-sky-400',
-    vocabCard: 'vocab-card-c',
-  },
-  D: {
     badge: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-400/60',
     card: 'border-emerald-400/60 bg-emerald-500/10',
     letter: 'text-emerald-600 dark:text-emerald-400',
     term: 'text-emerald-600 dark:text-emerald-400',
+    vocabCard: 'vocab-card-c',
+  },
+  D: {
+    badge: 'bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-400/70',
+    card: 'border-sky-400/60 bg-sky-500/10',
+    letter: 'text-sky-600 dark:text-sky-400',
+    term: 'text-sky-600 dark:text-sky-400',
     vocabCard: 'vocab-card-d',
   },
   E: {
